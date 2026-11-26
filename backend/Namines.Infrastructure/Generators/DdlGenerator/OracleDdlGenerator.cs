@@ -114,12 +114,9 @@ public class OracleDdlGenerator : IDdlGenerator
         return sb.ToString();
     }
 
-    private static bool IsNumericType(string type) =>
-        type.ToUpperInvariant() is "INT" or "INTEGER" or "NUMBER" or "BIGINT" or "SMALLINT";
-
-    private static string MapToOracleType(string type, int? length, int? scale = null)
+    private static string MapToOracleType(string? type, int? length, int? scale = null)
     {
-        return type.ToUpperInvariant() switch
+        return (type ?? string.Empty).Trim().ToUpperInvariant() switch
         {
             "INT" or "INTEGER" or "SMALLINT" or "TINYINT" => "NUMBER(10)",
             "BIGINT"                                        => "NUMBER(19)",
@@ -131,19 +128,20 @@ public class OracleDdlGenerator : IDdlGenerator
             },
             "FLOAT" or "REAL"                               => "BINARY_FLOAT",
             "DOUBLE"                                        => "BINARY_DOUBLE",
-            "VARCHAR"                                       => $"VARCHAR2({length ?? 255})",
-            "NVARCHAR"                                      => $"NVARCHAR2({length ?? 255})",
-            "CHAR"                                          => $"CHAR({length ?? 1})",
+            "VARCHAR"                                       => $"VARCHAR2({(length is > 0 ? length.Value : 255)})",
+            "NVARCHAR"                                      => $"NVARCHAR2({(length is > 0 ? length.Value : 255)})",
+            "CHAR"                                          => $"CHAR({(length is > 0 ? length.Value : 1)})",
             "TEXT" or "NTEXT"                               => "CLOB",
             // DATETIME2 buraya eklenmeden önce listede olmadığı için son satırdaki
             // NVARCHAR2(255)'e düşüyordu: tarih kolonu sessizce METİN oluyordu.
             "DATETIME" or "DATETIME2" or "TIMESTAMP"        => "TIMESTAMP",
+            "TIMESTAMPTZ"                                   => "TIMESTAMP WITH TIME ZONE",
             "DATE"                                          => "DATE",
             "TIME"                                          => "INTERVAL DAY TO SECOND",
             "BIT" or "BOOLEAN"                              => "NUMBER(1)",
             "UNIQUEIDENTIFIER" or "UUID"                    => "RAW(16)",
             "BLOB" or "BINARY" or "VARBINARY"               => "BLOB",
-            "JSON"                                          => "CLOB",
+            "JSON" or "JSONB"                               => "CLOB",
             _                                               => "NVARCHAR2(255)"
         };
     }

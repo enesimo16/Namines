@@ -121,7 +121,11 @@ public class AdminTelemetryService
         var accepted = true;
         _ipWindows.AddOrUpdate(
             key,
-            _ => (now, 1),
+            _ =>
+            {
+                accepted = true;
+                return (now, 1);
+            },
             (_, cur) =>
             {
                 if (now - cur.WindowStartTicks > window)

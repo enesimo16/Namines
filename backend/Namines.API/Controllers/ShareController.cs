@@ -107,8 +107,7 @@ public class ShareController : ControllerBase
         DatabaseSchema? schema = null;
         try
         {
-            schema = JsonSerializer.Deserialize<DatabaseSchema>(schemaJson,
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            schema = JsonSerializer.Deserialize<DatabaseSchema>(schemaJson, SchemaJsonOptions.Default);
         }
         catch { /* treat as empty schema */ }
 
@@ -173,12 +172,7 @@ public class ShareController : ControllerBase
         DatabaseSchema schema;
         try
         {
-            schema = JsonSerializer.Deserialize<DatabaseSchema>(schemaJson,
-                new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true,
-                    Converters = { new JsonStringEnumConverter() },
-                }) ?? new DatabaseSchema();
+            schema = JsonSerializer.Deserialize<DatabaseSchema>(schemaJson, SchemaJsonOptions.Default) ?? new DatabaseSchema();
         }
         catch (JsonException)
         {
@@ -210,12 +204,7 @@ public class ShareController : ControllerBase
         var relations = 0;
         try
         {
-            var schema = JsonSerializer.Deserialize<DatabaseSchema>(schemaJson,
-                new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true,
-                    Converters = { new JsonStringEnumConverter() },
-                });
+            var schema = JsonSerializer.Deserialize<DatabaseSchema>(schemaJson, SchemaJsonOptions.Default);
             tables = schema?.Tables.Count ?? 0;
             relations = schema?.Relations.Count ?? 0;
         }

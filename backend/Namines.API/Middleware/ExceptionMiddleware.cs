@@ -1,6 +1,7 @@
 using System;
 using System.Data.Common;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Text.Json;
@@ -133,7 +134,7 @@ public class ExceptionMiddleware
                 "Service Temporarily Shielded",
                 "CIRCUIT_BREAKER_OPEN",
                 cb.Message,
-                ((int)(cb.RetryAfter?.TotalSeconds ?? 30)).ToString()
+                ((int)(cb.RetryAfter?.TotalSeconds ?? 30)).ToString(CultureInfo.InvariantCulture)
             ),
 
             BrokenCircuitException => (

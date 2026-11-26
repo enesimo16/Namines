@@ -113,19 +113,16 @@ public class SqliteDdlGenerator : IDdlGenerator
         return sb.ToString();
     }
 
-    private static bool IsIntegerType(string type) =>
-        type.ToUpperInvariant() is "INT" or "INTEGER" or "BIGINT" or "SMALLINT" or "TINYINT";
-
-    private static string MapToSqliteType(string type)
+    private static string MapToSqliteType(string? type)
     {
-        return type.ToUpperInvariant() switch
+        return (type ?? string.Empty).Trim().ToUpperInvariant() switch
         {
             "INT" or "INTEGER" or "BIGINT" or "SMALLINT" or "TINYINT" => "INTEGER",
             "NVARCHAR" or "VARCHAR" or "CHAR" or "TEXT" or "NTEXT" => "TEXT",
             "REAL" or "FLOAT" or "DOUBLE" or "NUMERIC" or "DECIMAL" => "REAL",
             "BLOB" or "BINARY" or "VARBINARY" => "BLOB",
             "BOOLEAN" or "BIT" => "INTEGER",  // SQLite boolean → INTEGER (0/1)
-            "DATE" or "DATETIME" or "TIMESTAMP" or "TIME" => "TEXT",  // ISO 8601
+            "DATE" or "DATETIME" or "TIMESTAMP" or "TIMESTAMPTZ" or "TIME" => "TEXT",  // ISO 8601
             _ => "TEXT"
         };
     }

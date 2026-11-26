@@ -260,6 +260,8 @@ public static class ServiceCollectionExtensions
 
         // ── Admin: AI Tool Model Router & Feature Flags / Kill-Switch ───
         services.AddSingleton<Namines.Ops.Application.IAiToolRouter, AiToolRouter>();
+        services.AddSingleton<Namines.Core.Interfaces.IAiRouteResolver>(sp =>
+            (AiToolRouter)sp.GetRequiredService<Namines.Ops.Application.IAiToolRouter>());
 
         return services;
     }

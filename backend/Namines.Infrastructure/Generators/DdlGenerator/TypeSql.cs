@@ -43,15 +43,15 @@ internal static class TypeSql
     }
 
     private static string WithLength(string type, int? length) =>
-        length.HasValue ? $"{type}({length})" : type;
+        length is > 0 ? $"{type}({length})" : type;
 
     /// <summary>
     /// DECIMAL/NUMERIC için hassasiyet + ölçek. Ölçek verilmemişse çıktı ESKİSİYLE
     /// aynı kalır — mevcut golden dosyalar bozulmasın diye.
     /// </summary>
     private static string WithPrecision(string type, int? precision, int? scale) =>
-        precision.HasValue && scale.HasValue ? $"{type}({precision},{scale})"
-                                             : WithLength(type, precision);
+        precision is > 0 && scale is >= 0 ? $"{type}({precision},{scale})"
+                                           : WithLength(type, precision);
 
     // ── MSSQL ────────────────────────────────────────────────────────────────
     // Çoğu kanonik tip zaten native T-SQL'dir (NVARCHAR, NTEXT, IMAGE, UNIQUEIDENTIFIER
@@ -63,7 +63,7 @@ internal static class TypeSql
         "BOOLEAN" => "BIT",
         "UUID" => "UNIQUEIDENTIFIER",
         "BLOB" => "VARBINARY(MAX)",
-        "JSON" => "NVARCHAR(MAX)",
+        "JSON" or "JSONB" => "NVARCHAR(MAX)",
 
         // T-SQL'de "timestamp" bir tarih tipi DEĞİL — rowversion'ın eski adı, yani
         // veritabanının ürettiği 8 baytlık satır sürümü. DEFAULT da alamaz, bu yüzden
@@ -71,6 +71,7 @@ internal static class TypeSql
         // DATETIME de deprecated; ikisi de DATETIME2'ye çekiliyor.
         // Bkz. TypeMappingTests.Mssql_maps_date_time_types_to_datetime2.
         "TIMESTAMP" or "DATETIME" => "DATETIME2",
+        "TIMESTAMPTZ" => "DATETIMEOFFSET",
 
         _ => WithLength(SqlFragmentGuard.EnsureTypeName(t), length)
     };
@@ -78,7 +79,7 @@ internal static class TypeSql
     // ── PostgreSQL ───────────────────────────────────────────────────────────
     private static string Postgres(string t, int? length, int? scale) => t switch
     {
-        "INT" => "integer",
+        "INT" or "INTEGER" => "integer",
         "BIGINT" => "bigint",
         "SMALLINT" => "smallint",
         "TINYINT" => "smallint",                 // PostgreSQL'de tinyint yok
@@ -86,6 +87,7 @@ internal static class TypeSql
         "CHAR" => WithLength("char", length),
         "TEXT" or "NTEXT" => "text",
         "DATETIME" or "DATETIME2" or "TIMESTAMP" => "timestamp",
+        "TIMESTAMPTZ" => "timestamptz",
         "DATE" => "date",
         "TIME" => "time",
         "DECIMAL" or "NUMERIC" => WithPrecision("numeric", length, scale),
@@ -94,7 +96,7 @@ internal static class TypeSql
         "BIT" or "BOOLEAN" => "boolean",
         "UNIQUEIDENTIFIER" or "UUID" => "uuid",
         "BLOB" or "BINARY" or "VARBINARY" or "IMAGE" => "bytea",
-        "JSON" => "jsonb",                       // indekslenebilir, PostgreSQL'de idiomatik seçim
+        "JSON" or "JSONB" => "jsonb",                       // indekslenebilir, PostgreSQL'de idiomatik seçim
         _ => WithLength(SqlFragmentGuard.EnsureTypeName(t).ToLowerInvariant(), length)
     };
 
@@ -103,12 +105,13 @@ internal static class TypeSql
     {
         "NVARCHAR" => WithLength("VARCHAR", length),   // MySQL'de ayrı bir NVARCHAR yok, tablo utf8mb4
         "NTEXT" => "TEXT",
-        "DATETIME2" => "DATETIME",
+        "DATETIME2" or "TIMESTAMPTZ" => "DATETIME",
         "NUMERIC" or "DECIMAL" => WithPrecision("DECIMAL", length, scale),
         "REAL" => "DOUBLE",
         "BIT" or "BOOLEAN" => "TINYINT(1)",            // MySQL boolean konvansiyonu
         "UNIQUEIDENTIFIER" or "UUID" => "CHAR(36)",
         "IMAGE" => "BLOB",
+        "JSONB" => "JSON",
         _ => WithLength(SqlFragmentGuard.EnsureTypeName(t), length) // INT/BIGINT/VARCHAR/CHAR/TEXT/DATE/TIME/
                                                         // TIMESTAMP/DECIMAL/FLOAT/BLOB/BINARY/
                                                         // VARBINARY/JSON zaten native

@@ -103,8 +103,5 @@ public class MariaDbDdlGenerator : IDdlGenerator
         return sb.ToString();
     }
 
-    private static bool IsIntegerType(string type) =>
-        type.ToUpperInvariant() is "INT" or "INTEGER" or "BIGINT" or "SMALLINT" or "TINYINT";
-
     private static string Quote(string identifier) => SqlIdentifier.Backticked(identifier);
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Namines.Core.Enums;
 using Namines.Core.Interfaces;
 using Namines.Core.Models;
@@ -15,10 +16,12 @@ namespace Namines.Infrastructure.Services;
 public class SmartSeedService : ISmartSeedService
 {
     private readonly IAIService _aiService;
+    private readonly ILogger<SmartSeedService>? _logger;
 
-    public SmartSeedService(IAIService aiService)
+    public SmartSeedService(IAIService aiService, ILogger<SmartSeedService>? logger = null)
     {
         _aiService = aiService;
+        _logger = logger;
     }
 
     public async Task<SmartSeedResult> GenerateSmartSeedAsync(DatabaseSchema schema, DatabaseType dbType, string? domainHint, int rowCount = 50, bool forceDeterministic = false)
@@ -59,7 +62,7 @@ public class SmartSeedService : ISmartSeedService
             catch (Exception ex)
             {
                 // AI Limiti veya hata durumlarında programatik veri üretim motoruna güvenli geri dönüş yap
-                Console.WriteLine($"[SmartSeed Warning] AI seed generation failed ({ex.Message}). Falling back to robust C# programmatic engine.");
+                _logger?.LogWarning(ex, "AI seed generation failed; falling back to deterministic engine.");
                 sqlScript = GenerateMockDataProgrammatically(schema, dbType, rowCount);
             }
         }
@@ -106,29 +109,42 @@ public class SmartSeedService : ISmartSeedService
 
                 foreach (var col in table.Columns)
                 {
+                    var colName = col.Name ?? "col";
+                    var rawType = col.Type ?? string.Empty;
                     // Primary key integer logic
-                    if (col.IsPK && (col.Type.Contains("INT", StringComparison.OrdinalIgnoreCase) || col.Type.Contains("LONG", StringComparison.OrdinalIgnoreCase)))
+                    if (col.IsPK && (rawType.Contains("INT", StringComparison.OrdinalIgnoreCase) || rawType.Contains("LONG", StringComparison.OrdinalIgnoreCase)))
                     {
-                        columns.Add(col.Name);
+                        columns.Add(colName);
                         values.Add(i.ToString());
                         continue;
                     }
 
-                    columns.Add(col.Name);
+                    columns.Add(colName);
 
                     // Foreign key reference logic (point to i index)
                     if (col.IsFK)
                     {
-                        int fkValue = ((i - 1) % rowsToGenerate) + 1;
-                        values.Add(fkValue.ToString());
+                        if (rawType.Contains("UUID", StringComparison.OrdinalIgnoreCase) || rawType.Contains("UNIQUEIDENTIFIER", StringComparison.OrdinalIgnoreCase))
+                        {
+                            values.Add($"'{i:D8}-0000-4000-8000-{i:D12}'");
+                        }
+                        else
+                        {
+                            int fkValue = ((i - 1) % rowsToGenerate) + 1;
+                            values.Add(fkValue.ToString());
+                        }
                     }
                     else
                     {
                         // Generate mock values based on field names and types
-                        string typeUpper = col.Type.ToUpperInvariant();
-                        string colLower = col.Name.ToLowerInvariant();
+                        string typeUpper = rawType.ToUpperInvariant();
+                        string colLower = (col.Name ?? string.Empty).ToLowerInvariant();
 
-                        if (typeUpper.Contains("CHAR") || typeUpper.Contains("TEXT") || typeUpper.Contains("STRING"))
+                        if (typeUpper.Contains("UUID") || typeUpper.Contains("UNIQUEIDENTIFIER"))
+                        {
+                            values.Add($"'{i:D8}-0000-4000-8000-{i:D12}'");
+                        }
+                        else if (typeUpper.Contains("CHAR") || typeUpper.Contains("TEXT") || typeUpper.Contains("STRING"))
                         {
                             if (colLower.Contains("surname") || colLower.Contains("lastname"))
                             {
@@ -146,7 +162,7 @@ public class SmartSeedService : ISmartSeedService
                             }
                             else if (colLower.Contains("phone") || colLower.Contains("tel"))
                             {
-                                values.Add($"'+9055512345{i}'");
+                                values.Add($"'+90555{i:D7}'");
                             }
                             else
                             {
@@ -172,8 +188,15 @@ public class SmartSeedService : ISmartSeedService
                     }
                 }
 
-                var columnsEscaped = columns.Select(c => $"\"{c}\"");
-                sb.AppendLine($"INSERT INTO \"{table.Name}\" ({string.Join(", ", columnsEscaped)}) VALUES ({string.Join(", ", values)});");
+                string QuoteIdent(string ident) => dbType switch
+                {
+                    DatabaseType.MSSQL => $"[{ident.Replace("]", "]]", StringComparison.Ordinal)}]",
+                    DatabaseType.MySQL or DatabaseType.MariaDB => $"`{ident.Replace("`", "``", StringComparison.Ordinal)}`",
+                    _ => $"\"{ident.Replace("\"", "\"\"", StringComparison.Ordinal)}\"",
+                };
+
+                var columnsEscaped = columns.Select(QuoteIdent);
+                sb.AppendLine($"INSERT INTO {QuoteIdent(table.Name)} ({string.Join(", ", columnsEscaped)}) VALUES ({string.Join(", ", values)});");
             }
             sb.AppendLine();
         }

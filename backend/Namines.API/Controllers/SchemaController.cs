@@ -16,6 +16,8 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
+using System.IO;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Namines.Core.Interfaces;
 using Namines.Core.Models;
@@ -37,6 +39,7 @@ public class SchemaController : ControllerBase
     private readonly Namines.Core.Interfaces.IDdlGeneratorFactory _ddlFactory;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly IAiUsageTracker _usage;
+    private readonly ILogger<SchemaController>? _logger;
 
     public SchemaController(
         IAIFactory aiFactory,
@@ -45,7 +48,8 @@ public class SchemaController : ControllerBase
         IOptions<Microsoft.AspNetCore.Mvc.JsonOptions> jsonOptions,
         IAiUsageTracker usage,
         IMasterOrchestrator? orchestrator = null,
-        IAiQuota? quota = null)
+        IAiQuota? quota = null,
+        ILogger<SchemaController>? logger = null)
     {
         _aiFactory = aiFactory;
         _smartSeedService = smartSeedService;
@@ -60,6 +64,7 @@ public class SchemaController : ControllerBase
         _jsonOptions = jsonOptions.Value.JsonSerializerOptions;
         _orchestrator = orchestrator;
         _quota = quota;
+        _logger = logger;
     }
 
     /// <summary>
@@ -257,54 +262,74 @@ public class SchemaController : ControllerBase
     [EnableRateLimiting("ai-generation")]
     public async Task<IActionResult> GenerateSchema([FromForm] GenerateRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Prompt))
+        var hasImage = request.Image is { Length: > 0 };
+        if (string.IsNullOrWhiteSpace(request.Prompt) && !hasImage)
         {
             return BadRequest("Prompt cannot be empty.");
         }
 
-        // Eski davranış (sayfanın GÖRÜNEN METNİNİ kazımak) tamamen kaldırıldı —
-        // second-phase/06-VERI-KAYNAKLARI.md. Üç yerden kırıktı: uzunluk sınırı
-        // yoktu, bir sitenin pazarlama metni şema hakkında neredeyse hiçbir şey
-        // söylemiyordu, JS ile render olan sitelerde sunucu boş bir kabuk
-        // indiriyordu. Yerine YAPILANDIRILMIŞ kaynaklara (GraphQL introspection,
-        // OpenAPI/Swagger) bakan ApiSpecExtractor geldi; hiçbiri yoksa DÜRÜSTÇE
-        // hata dönüyor, sayfa metnine düşmüyor.
-        if (!string.IsNullOrWhiteSpace(request.ApiSpecUrl))
+        if (string.IsNullOrWhiteSpace(request.Prompt) && hasImage)
         {
-            var extraction = await ApiSpecExtractor.ExtractAsync(request.ApiSpecUrl, HttpContext.RequestAborted);
+            request.Prompt = "Extract a normalized relational database schema from this diagram.";
+        }
+
+        var hasApiSpec = !string.IsNullOrWhiteSpace(request.ApiSpecUrl);
+        if (hasApiSpec)
+        {
+            var extraction = await ApiSpecExtractor.ExtractAsync(request.ApiSpecUrl!, HttpContext.RequestAborted);
             if (!extraction.Success)
                 return BadRequest(new { message = extraction.FailureReason });
 
-            // "Tahmin" etiketi bilinçli: çıkarılan şey sitenin GERÇEK veritabanı
-            // değil, API'sinin dışa açtığı görünüm — iç tablolar, hesaplanan
-            // alanlar burada görünmez. Bunu gizlemek eski özelliğin yalanının
-            // yerine yenisini koymak olurdu.
             request.Prompt += "\n\n--- Inferred data model from " + extraction.SourceKind + " at " +
                 extraction.SourceUrl + " (a guess, not the real database) ---\n" +
                 string.Join('\n', extraction.Tables.Select(t => $"- {t.Name}: {t.Reason}"));
         }
 
-        var aiService = _aiFactory.GetService(request.AIProvider);
+        bool forceLocal = HttpContext.Items.ContainsKey("FallbackToLocal") && HttpContext.Items["FallbackToLocal"] is true;
+        var baseProvider = (request.AIProvider ?? "Groq").Split(':', 2)[0];
+        bool isOllama = string.Equals(baseProvider, "Ollama", StringComparison.OrdinalIgnoreCase);
 
-        // Görsel/beyaz tahta çizimi veya orkestratör enjekte edilmemiş birim testleri
-        // için doğrudan IAIService yoluna düş.
-        if (_orchestrator is null || request.Image is not null)
+        if (forceLocal && !isOllama)
+        {
+            _usage.RecordServedWithoutModel();
+            if (HttpContext.Response.Headers.TryGetValue("X-AI-Fallback", out var fallbackReason))
+            {
+                var decisionMsg = fallbackReason.ToString() switch
+                {
+                    "pool-exhausted" => QuotaMessage(AiQuotaDecision.PoolExhausted),
+                    "team-exhausted" => QuotaMessage(AiQuotaDecision.TeamExhausted),
+                    _ => QuotaMessage(AiQuotaDecision.UserExhausted),
+                };
+                return StatusCode(429, new { message = decisionMsg });
+            }
+
+            return BadRequest(new
+            {
+                message = "Local engine (Default/Namines) does not support prompt-based schema generation. Switch your Schema Generation policy to a cloud AI model or local Ollama in AI Preferences."
+            });
+        }
+
+        var aiService = _aiFactory.GetService(request.AIProvider ?? string.Empty);
+
+        // Orkestratör enjekte edilmemiş birim testleri için doğrudan IAIService yoluna düş.
+        if (_orchestrator is null)
             return Ok(await aiService.GenerateSchemaAsync(request));
 
-        // Netleştirme cevapları prompt'a ekleniyor. Cevaplanmamış sorular
-        // VARSAYILANIYLA yazılıyor: atlamak, modelin o boşluğu yine kendi
-        // doldurması demek olurdu ve sormanın amacı tam olarak buydu.
+        byte[]? imageBytes = null;
+        string? imageMime = null;
+        if (hasImage)
+        {
+            await using var ms = new MemoryStream();
+            await request.Image!.CopyToAsync(ms, HttpContext.RequestAborted);
+            imageBytes = ms.ToArray();
+            imageMime = request.Image.ContentType;
+        }
+
         var archetype = ArchetypeDetector.Detect(request.Prompt);
         var parsedAnswers = ParseAnswers(request.Answers);
         var context = ClarifyingQuestions.ToPromptContext(
             archetype, ClarifyingQuestions.For(archetype), parsedAnswers);
 
-        // Ture ozel uzmanlik rolu de ekleniyor: "iyi bir sema tasarla" her alanda
-        // ayni sonucu getiriyordu, oysa parayi kayan noktali sayida tutmamak ya
-        // da envanter tablosunu dar birakmak o alanda calisan birinin bildigi
-        // seyler. Rol secmek icin ikinci bir modele danismak, kullanici hicbir
-        // sey gormeden bir tur harcamak olurdu -- tur zaten anahtar kelimeden
-        // cikarildi.
         var role = ArchetypeRoles.For(archetype);
 
         var enrichedPrompt = request.Prompt;
@@ -313,13 +338,6 @@ public class SchemaController : ControllerBase
         if (!string.IsNullOrWhiteSpace(context))
             enrichedPrompt += "\n\n--- Requirements gathered from the user ---\n" + context;
 
-        // "Eklemek istedikleriniz" serbest metin kutusu — second-phase/08-PROMPT-DENEYIMI.md
-        // §8.2. Sabit soru bankası her şeyi kapsayamaz; bu alan kapsanmayanı
-        // yakalıyor. Ayrı, AÇIKÇA ETİKETLİ bir blok olarak ekleniyor — sorulardan
-        // gelen cevaplarla karışırsa hangisinin kullanıcının serbest yazdığı,
-        // hangisinin bir soruya tıklanan cevap olduğu belirsizleşir.
-        // Uzunluk sınırı ZORUNLU — 06'daki eski "sayfa metnini kazı" hatasının
-        // küçük bir kopyası olmasın diye (sınırsız metin → sınırsız token).
         if (parsedAnswers is not null &&
             parsedAnswers.TryGetValue("_freeText", out var freeText) &&
             !string.IsNullOrWhiteSpace(freeText))
@@ -329,13 +347,6 @@ public class SchemaController : ControllerBase
             enrichedPrompt += "\n\n--- Additional notes from the user (verify these fit the rest of the schema) ---\n" + trimmed;
         }
 
-        // Kullanıcı Plan modundan geldiyse (bkz. /schema/plan) aynı cevaplar
-        // burada da elde — deterministik tablo listesi YENİDEN hesaplanıp
-        // prompt'a ekleniyor. Round yüksek veriliyor (takip sorusu hiç
-        // istenmesin diye): üretim anında artık soru sorma turu yok, elde
-        // olan cevaplarla en iyi planı çıkar. Model bu listeyi İCAT ETMİYOR,
-        // GERÇEKLEŞTİRİYOR — kullanıcının onayladığı plan buysa üretilen şema
-        // ondan sapmamalı.
         if (parsedAnswers is { Count: > 0 })
         {
             var plan = PlanBuilder.Build(archetype, parsedAnswers, round: int.MaxValue);
@@ -345,40 +356,18 @@ public class SchemaController : ControllerBase
         }
 
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-
-        // Kaç tur harcayabileceğimizi BÜTÇE söylüyor, hat değil. Bir kullanıcının
-        // günlük hakkı bitmişken üç tur çalıştırmak, ona hiçbir şey vermeden
-        // parasını harcamak olurdu.
         var affordableRounds = await AffordableRoundsAsync(userId);
-
-        // Gelişmiş kapalıyken TEK tur: taslak üretilir ve DENETİMDEN geçer, ama
-        // plan turu ve otomatik onarım turu çalışmaz — kalan bulgular kullanıcıya
-        // gösterilir, model onları düzeltmek için kota harcamaz.
-        //
-        // Sabit 1 DEĞİL, Math.Min: bütçesi hiç kalmamış kullanıcı kapalı modda da
-        // 429 almalı, sessizce bedava bir tur kazanmamalı.
         var budgetRounds = request.Advanced
             ? affordableRounds
             : Math.Min(affordableRounds, 1);
 
-        // Akış isteniyor mu? EventSource yalnızca GET destekler, bu uç POST
-        // olduğu için istemci fetch + ReadableStream kullanıyor ve isteği bu
-        // başlıkla işaretliyor (bkz. second-phase/04-LOADING-EKRANI.md).
-        // İstenmezse eski tek-seferlik yanıt AYNEN korunuyor — RegionalPromptPanel
-        // gibi akışı hiç bilmeyen çağıranlar hiçbir şey değiştirmeden çalışmaya
-        // devam ediyor.
         var wantsStream = Request.Headers.Accept.Any(a =>
             a is not null && a.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase));
 
-        // Hangi model gerçekten kullanılacak — kota maliyeti buna bağlı.
-        // Kısıtlama sağlayıcı katmanında da yapılıyor (ResolveModelNameAsync);
-        // burada tekrarlanması muhasebe için: kullanıcı Pro isteyip Free'ye
-        // düşürüldüyse Pro fiyatından ücretlendirilmemeli.
         var effectiveModel = _quota is not null && !string.IsNullOrEmpty(userId)
             ? NaiCatalog.ClampToPlan(NaiCatalog.Resolve(request.ModelName), await _quota.TierAsync(userId))
             : NaiCatalog.Resolve(request.ModelName);
 
-        // Bütçe ÖNCEDEN rezerve ediliyor — eşzamanlı isteklerde kota aşımını önler.
         var reserved = NaiCatalog.CostOf(
             effectiveModel,
             Math.Max(1, budgetRounds) * SchemaRoundTokenEstimate);
@@ -389,90 +378,101 @@ public class SchemaController : ControllerBase
                 return StatusCode(429, new { message = QuotaMessage(decision) });
         }
 
+        // Not: ApiSpecUrl yukarıda zaten çıkarıldığı için burada null geçirilir (çift ağ çağrısı önlenir).
         var taskInput = new OrchestrationTaskInput(
             Prompt: enrichedPrompt,
             Engine: request.DbType,
-            SourceKind: string.IsNullOrWhiteSpace(request.ApiSpecUrl)
-                ? SchemaInputSourceKind.PromptOnly
-                : SchemaInputSourceKind.OpenApiOrGraphQl,
+            SourceKind: hasImage
+                ? SchemaInputSourceKind.WhiteboardImage
+                : hasApiSpec
+                    ? SchemaInputSourceKind.OpenApiOrGraphQl
+                    : SchemaInputSourceKind.PromptOnly,
             ClarifyingAnswers: parsedAnswers,
-            ApiSpecUrl: request.ApiSpecUrl,
-            ModelHint: string.IsNullOrWhiteSpace(request.ModelName) ? effectiveModel.ToString() : request.ModelName,
+            ApiSpecUrl: null,
+            ModelHint: effectiveModel.ToString(),
             ProviderHint: request.AIProvider,
             MaxAutonomyWaves: Math.Max(1, budgetRounds),
             DeepDbaAudit: request.Advanced,
-            EnableAutonomyRepair: request.Advanced);
+            EnableAutonomyRepair: request.Advanced,
+            ImageBytes: imageBytes,
+            ImageMimeType: imageMime,
+            MaxRepairRounds: request.Advanced ? Math.Clamp(budgetRounds, 1, 3) : 1);
 
         if (!wantsStream)
         {
+            var settled = false;
             try
             {
                 var verdict = await _orchestrator.OrchestrateAsync(
                     taskInput, progress: null, HttpContext.RequestAborted);
                 await SettleAsync(userId, reserved, Math.Max(1, verdict.TotalIterations), effectiveModel);
+                settled = true;
 
                 return Ok(BuildResultPayload(archetype, verdict));
             }
             catch (InvalidOperationException ex)
             {
                 await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+                settled = true;
                 return StatusCode(429, new { message = ex.Message });
             }
             catch (AiRateLimitException ex)
             {
                 await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+                settled = true;
                 Response.Headers.RetryAfter = ex.RetryAfterSeconds;
                 return StatusCode(429, new { message = ex.Message, retryAfterSeconds = ex.RetryAfterSeconds });
             }
-            // Sunucuda anahtar yok: 500 değil 503. Arayüz 500'ü "beklenmedik" sayıp
-            // yutuyordu; bu ise gösterilebilir, eyleme çevrilebilir bir mesaj.
             catch (AiNotConfiguredException ex)
             {
                 await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+                settled = true;
                 return StatusCode(503, new { code = "AI_NOT_CONFIGURED", message = ex.Message });
             }
             catch (AiOutputTruncatedException ex)
             {
                 await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+                settled = true;
                 return StatusCode(422, new { code = "OUTPUT_TRUNCATED", message = ex.Message });
-            }
-        }
-
-        // ── Akış yolu ────────────────────────────────────────────────────────
-        // Başlıklar YAZILDIKTAN sonra HTTP durum kodu değiştirilemez, bu yüzden
-        // hata durumları da 429/500 yerine bir "error" olayı olarak akıyor.
-        // İstemci bunu kendi tarafında yorumlayıp aynı 429 davranışını (toast,
-        // Retry-After) uyguluyor.
-        Response.Headers.ContentType = "text/event-stream";
-        Response.Headers.CacheControl = "no-cache";
-        Response.Headers["X-Accel-Buffering"] = "no"; // ters proxy'lerin arabelleğe almasını engelle
-
-        // Paralel parça (chunk) üretimi birden çok arka plan görevinden aynı
-        // anda ilerleme bildirebilir (bkz. SchemaAgentPipeline'ın chunk
-        // döngüsü). ASP.NET Core'da Response.Body'ye EŞ ZAMANLI yazım
-        // desteklenmiyor — iki görev aynı anda buraya girerse en iyi ihtimalle
-        // SSE çerçeveleri iç içe geçer, en kötü ihtimalle pipe bir
-        // InvalidOperationException fırlatır. Bu semafor tek yazıcıyı
-        // GARANTİ ediyor; yanıtın tek sahibi burası olduğu için en ucuz doğru
-        // çözüm de bu.
-        var writeLock = new SemaphoreSlim(1, 1);
-
-        async Task WriteEventAsync(string eventName, object data)
-        {
-            var json = JsonSerializer.Serialize(data, _jsonOptions);
-            await writeLock.WaitAsync(HttpContext.RequestAborted);
-            try
-            {
-                await Response.WriteAsync($"event: {eventName}\ndata: {json}\n\n", HttpContext.RequestAborted);
-                await Response.Body.FlushAsync(HttpContext.RequestAborted);
             }
             finally
             {
-                writeLock.Release();
+                if (!settled)
+                    await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+            }
+        }
+
+        Response.Headers.ContentType = "text/event-stream";
+        Response.Headers.CacheControl = "no-cache";
+        Response.Headers["X-Accel-Buffering"] = "no";
+
+        using var writeLock = new SemaphoreSlim(1, 1);
+
+        async Task WriteEventAsync(string eventName, object data)
+        {
+            if (HttpContext.RequestAborted.IsCancellationRequested) return;
+            var json = JsonSerializer.Serialize(data, _jsonOptions);
+            var acquired = false;
+            try
+            {
+                await writeLock.WaitAsync(HttpContext.RequestAborted);
+                acquired = true;
+                await Response.WriteAsync($"event: {eventName}\ndata: {json}\n\n", HttpContext.RequestAborted);
+                await Response.Body.FlushAsync(HttpContext.RequestAborted);
+            }
+            catch (OperationCanceledException) { /* istemci akışı kapattı */ }
+            catch (ObjectDisposedException) { /* yanıt döngüsü tamamlandıktan sonra gelen geç callback */ }
+            finally
+            {
+                if (acquired)
+                {
+                    try { writeLock.Release(); } catch (ObjectDisposedException) { }
+                }
             }
         }
 
         var progress = new AsyncProgress<AgentStep>(step => WriteEventAsync("step", step));
+        var streamSettled = false;
 
         try
         {
@@ -480,43 +480,44 @@ public class SchemaController : ControllerBase
                 taskInput, progress, HttpContext.RequestAborted);
 
             await SettleAsync(userId, reserved, Math.Max(1, verdict.TotalIterations), effectiveModel);
+            streamSettled = true;
 
             await WriteEventAsync("result", BuildResultPayload(archetype, verdict));
         }
         catch (InvalidOperationException ex)
         {
             await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+            streamSettled = true;
             await WriteEventAsync("error", new { message = ex.Message });
         }
         catch (AiRateLimitException ex)
         {
             await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+            streamSettled = true;
             await WriteEventAsync("error", new { message = ex.Message, retryAfterSeconds = ex.RetryAfterSeconds });
         }
         catch (AiNotConfiguredException ex)
         {
             await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+            streamSettled = true;
             await WriteEventAsync("error", new { code = "AI_NOT_CONFIGURED", message = ex.Message });
         }
-        // AiOutputTruncatedException, Exception'dan türer — bu catch Task 4'ün
-        // eklediği genel `catch (Exception)`'dan ÖNCE gelmeli, aksi hâlde o
-        // catch-all daha spesifik olan buradan önce eşleşir ve OUTPUT_TRUNCATED
-        // kodu hiçbir zaman üretilmez.
         catch (AiOutputTruncatedException ex)
         {
             await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+            streamSettled = true;
             await WriteEventAsync("error", new { code = "OUTPUT_TRUNCATED", message = ex.Message });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Yukarıdaki üç tip dışındaki HER hata (ör. sağlayıcının modeli
-            // kaldırması — GroqAIService'in fırlattığı düz `Exception`) buraya
-            // düşmeden global `ExceptionMiddleware`'e ulaşırsa akış zaten
-            // başladığı için header set etmeye çalışıp İKİNCİ bir istisnayla
-            // çöküyor ve istemci temiz bir hata yerine çıplak "network error"
-            // görüyordu. Akış başladıktan sonra hata iletmenin TEK yolu bu event.
             await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
+            streamSettled = true;
             await WriteEventAsync("error", new { message = ex.Message });
+        }
+        finally
+        {
+            if (!streamSettled)
+                await SettleAsync(userId, reserved, rounds: 0, effectiveModel);
         }
 
         return new EmptyResult();
@@ -542,8 +543,8 @@ public class SchemaController : ControllerBase
 
         if (rounds == 0 && !_usage.HasMeasurement)
         {
-            // Hiç iş yapılmadı ve ölçüm de yok → rezervasyonun tamamı iade.
-            await _quota.RefundAsync(userId, reserved, HttpContext.RequestAborted);
+            // İstemci iptal etse bile rezerve edilmiş kota sızmasın diye CancellationToken.None kullanılır.
+            await _quota.RefundAsync(userId, reserved, CancellationToken.None);
             return;
         }
 
@@ -551,14 +552,9 @@ public class SchemaController : ControllerBase
             ? _usage.TotalTokens
             : rounds * SchemaRoundTokenEstimate;
 
-        // Model maliyet çarpanı UYGULANIYOR. Önceden NaiCatalog.CostOf yalnızca
-        // testlerde çağrılıyordu, yani üretimde ölü koddu: Pro modelini (token
-        // başına ~4 kat pahalı) kullanan biri, Flash kullananla AYNI kotayı
-        // ödüyordu. Kota gerçek parayı yansıtmalı; aksi hâlde en pahalı modeli
-        // seçmek kullanıcı için bedava, bizim için değil.
         var charged = NaiCatalog.CostOf(model, measured);
 
-        await _quota.ReconcileAsync(userId, reserved, charged, HttpContext.RequestAborted);
+        await _quota.ReconcileAsync(userId, reserved, charged, CancellationToken.None);
     }
 
     /// <summary>Kota kararını kullanıcının anlayacağı bir cümleye çevirir.</summary>
@@ -668,7 +664,8 @@ public class SchemaController : ControllerBase
                 return BadRequest(new { message = "Local engine (Default/Namines) does not support prompt-based schema revisions. Please switch your Schema Revision policy to a cloud AI model or local Ollama in preferences." });
             }
 
-            System.Console.WriteLine("[SchemaController] Local Fallback active: executing deterministic repair sub-agent.");
+            _usage.RecordServedWithoutModel();
+            _logger?.LogInformation("Local fallback active on /revise: executing deterministic repair sub-agent.");
             var optimizedSchema = await RunLocalDeterministicOptimizeAsync(request);
             return Ok(optimizedSchema);
         }
@@ -681,7 +678,7 @@ public class SchemaController : ControllerBase
         }
         catch (System.Exception ex)
         {
-            System.Console.WriteLine($"[SchemaController] AI Revision failed: {ex.Message}. Falling back to deterministic repair sub-agent.");
+            _logger?.LogWarning(ex, "AI Revision failed on /revise; evaluating deterministic fallback.");
             
             bool isRegionalRevision = !request.RevisionPrompt.Contains("DBA Analysis") && !request.RevisionPrompt.Contains("Automatically resolve the following");
             if (isRegionalRevision)
@@ -689,6 +686,7 @@ public class SchemaController : ControllerBase
                 return StatusCode(500, new { message = "AI Revision failed." });
             }
 
+            _usage.RecordServedWithoutModel();
             var optimizedSchema = await RunLocalDeterministicOptimizeAsync(request);
             return Ok(optimizedSchema);
         }
@@ -729,8 +727,9 @@ public class SchemaController : ControllerBase
         bool forceLocal = HttpContext.Items.ContainsKey("FallbackToLocal") && HttpContext.Items["FallbackToLocal"] is true;
         if (forceLocal)
         {
-            System.Console.WriteLine("[SchemaController] Local Fallback active: generating mock data programmatically.");
-            var seedRes = await _smartSeedService.GenerateSmartSeedAsync(schema, Core.Enums.DatabaseType.SQLite, null, 10);
+            _usage.RecordServedWithoutModel();
+            _logger?.LogInformation("Local fallback active on /mockdata: generating mock data programmatically.");
+            var seedRes = await _smartSeedService.GenerateSmartSeedAsync(schema, Core.Enums.DatabaseType.SQLite, null, 10, forceDeterministic: true);
             return Ok(new { sql = seedRes.SqlScript });
         }
 
@@ -742,8 +741,9 @@ public class SchemaController : ControllerBase
         }
         catch (System.Exception ex)
         {
-            System.Console.WriteLine($"[SchemaController Warning] AI mock data generation failed ({ex.Message}). Falling back to robust C# programmatic engine.");
-            var seedRes = await _smartSeedService.GenerateSmartSeedAsync(schema, Core.Enums.DatabaseType.SQLite, null, 10);
+            _usage.RecordServedWithoutModel();
+            _logger?.LogWarning(ex, "AI mock data generation failed; falling back to programmatic engine.");
+            var seedRes = await _smartSeedService.GenerateSmartSeedAsync(schema, Core.Enums.DatabaseType.SQLite, null, 10, forceDeterministic: true);
             return Ok(new { sql = seedRes.SqlScript });
         }
     }

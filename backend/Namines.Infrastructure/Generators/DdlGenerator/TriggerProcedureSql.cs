@@ -22,8 +22,9 @@ internal static class TriggerProcedureSql
         {
             if (string.IsNullOrWhiteSpace(trigger.Body)) continue;
 
+            var safeBody = SqlFragmentGuard.EnsureSafeProgrammabilityBody(trigger.Body, $"trigger '{trigger.Id}'", engine);
             sb.AppendLine($"-- Trigger: {SqlFragmentGuard.CommentText(trigger.Id)} ({SqlFragmentGuard.CommentText(trigger.Timing)} {SqlFragmentGuard.CommentText(trigger.Event)})");
-            sb.AppendLine(trigger.Body.Trim());
+            sb.AppendLine(safeBody);
             sb.AppendLine();
         }
 
@@ -31,8 +32,9 @@ internal static class TriggerProcedureSql
         {
             if (string.IsNullOrWhiteSpace(proc.Body)) continue;
 
+            var safeBody = SqlFragmentGuard.EnsureSafeProgrammabilityBody(proc.Body, $"procedure '{proc.Name}'", engine);
             sb.AppendLine($"-- Stored Procedure: {SqlFragmentGuard.CommentText(proc.Name)}");
-            sb.AppendLine(proc.Body.Trim());
+            sb.AppendLine(safeBody);
             sb.AppendLine();
         }
     }

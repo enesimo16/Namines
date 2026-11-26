@@ -273,7 +273,8 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
         {
             OnMessageReceived = ctx =>
             {
-                if (string.IsNullOrEmpty(ctx.Token))
+                if (string.IsNullOrEmpty(ctx.Token) &&
+                    !ctx.Request.Headers.ContainsKey("Authorization"))
                 {
                     var cookieToken = ctx.Request.Cookies["namines_token"];
                     if (!string.IsNullOrEmpty(cookieToken))
@@ -510,7 +511,7 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
             var trustAllProxies = builder.Configuration
                 .GetValue("ForwardedHeaders:TrustAllProxies", defaultValue: false);
 
-            if (builder.Environment.IsProduction() && !trustAllProxies)
+            if (!builder.Environment.IsDevelopment() && !trustAllProxies)
             {
                 throw new InvalidOperationException(
                     "ForwardedHeaders:KnownNetworks is not configured. X-Forwarded-For would be " +
@@ -521,7 +522,7 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
                     "ForwardedHeaders__TrustAllProxies=true explicitly.");
             }
 
-            if (trustAllProxies && builder.Environment.IsProduction())
+            if (trustAllProxies && !builder.Environment.IsDevelopment())
             {
                 // Açık tercih de kaydediliyor: bilinçli bir taviz, iz bırakmadan
                 // geçmemeli.
@@ -580,7 +581,7 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
     var frontendUrl = builder.Configuration["App:FrontendUrl"];
     if (!string.IsNullOrWhiteSpace(frontendUrl))
         allowedOrigins = allowedOrigins.Append(frontendUrl).ToArray();
-    if (!builder.Environment.IsProduction())
+    if (builder.Environment.IsDevelopment())
         allowedOrigins = allowedOrigins.Concat(new[] {
             "http://localhost:3000", "http://localhost:3001", "http://localhost:3002",
             "http://localhost:3003", "http://127.0.0.1:3000", "http://127.0.0.1:3002",
@@ -692,7 +693,7 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
 
     if (migrateOnly || migrateOnStartup)
     {
-        if (!migrateOnly && app.Environment.IsProduction())
+        if (!migrateOnly && !app.Environment.IsDevelopment())
         {
             Log.Warning(
                 "Database:MigrateOnStartup Production'da açık. Birden fazla instance çalıştırıyorsanız " +
@@ -708,11 +709,10 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
             var migrationTimeout = TimeSpan.FromSeconds(app.Configuration.GetValue("Database:MigrationCommandTimeoutSeconds", 1800));
             var migrationsConnection = app.Configuration.GetConnectionString("Migrations");
             var migrationTarget = string.IsNullOrWhiteSpace(migrationsConnection) ? controlDbConnectionString : migrationsConnection;
-            var applied = Namines.BuildingBlocks.Persistence.ModuleMigrationOrchestrator.MigrateAllAsync(
+            var applied = await Namines.BuildingBlocks.Persistence.ModuleMigrationOrchestrator.MigrateAllAsync(
                     app.Services.GetServices<Namines.BuildingBlocks.Persistence.ModuleMigrationDescriptor>(),
                     migrationTarget,
-                    migrationTimeout)
-                .GetAwaiter().GetResult();
+                    migrationTimeout);
             foreach (var module in applied)
                 Log.Information("Migration {Module}: {Count} uygulandı.", module.Module, module.Applied.Count);
             Log.Information("Veritabanı migration başarıyla tamamlandı.");
@@ -726,20 +726,9 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
     }
     else
     {
-        // Migration kapalıysa şemanın gerçekten güncel olduğu DOĞRULANIYOR.
-        //
-        // Önceden yalnızca bir bilgi satırı yazılıyordu ve uygulama devam
-        // ediyordu. Bu, üretimdeki en sinsi arıza biçimini mümkün kılar:
-        // deploy'da migration adımı atlanır, uygulama eski şemaya karşı
-        // açılır ve hata ancak eksik kolona dokunan İLK istekte — çoğu zaman
-        // saatler sonra, rastgele bir kullanıcıda — ortaya çıkar.
-        //
-        // Development'ta uyarıyla geçiliyor: geliştirici migration'ı henüz
-        // uygulamamış olabilir ve uygulamanın hiç açılmaması işi zorlaştırır.
-        var pending = Namines.BuildingBlocks.Persistence.ModuleMigrationOrchestrator.GetPendingAsync(
+        var pending = await Namines.BuildingBlocks.Persistence.ModuleMigrationOrchestrator.GetPendingAsync(
                 app.Services.GetServices<Namines.BuildingBlocks.Persistence.ModuleMigrationDescriptor>(),
-                controlDbConnectionString)
-            .GetAwaiter().GetResult();
+                controlDbConnectionString);
 
         if (pending.Count == 0)
         {
@@ -767,8 +756,8 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
         var rotProtector = rotScope.ServiceProvider.GetRequiredService<Namines.Core.Security.IConnectionSecretProtector>()
             as Namines.Core.Security.IRotatableSecretProtector
             ?? throw new InvalidOperationException("Yapılandırılan koruyucu anahtar rotasyonunu desteklemiyor.");
-        var rotResult = rotScope.ServiceProvider.GetRequiredService<Namines.Studio.Application.IConnectionSecretRotation>()
-            .ReencryptAllAsync(rotProtector, null).GetAwaiter().GetResult();
+        var rotResult = await rotScope.ServiceProvider.GetRequiredService<Namines.Studio.Application.IConnectionSecretRotation>()
+            .ReencryptAllAsync(rotProtector, null);
         Log.Information("--reencrypt-secrets: {Scanned} tarandı, {Done} yeniden şifrelendi, {Failed} başarısız.",
             rotResult.Scanned, rotResult.Reencrypted, rotResult.Failed);
         return rotResult.Failed == 0 ? 0 : 1;

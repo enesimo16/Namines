@@ -91,7 +91,7 @@ public class AdminAiRoutingAndFeatureFlagsTests : IAsyncLifetime
         Assert.NotNull(schemaRoute);
         Assert.Equal("schema_generator", schemaRoute.ToolKey);
         Assert.Equal("groq", schemaRoute.Provider);
-        Assert.Equal("qwen-2.5-coder-32b", schemaRoute.ModelName);
+        Assert.Equal("openai/gpt-oss-120b", schemaRoute.ModelName);
         Assert.Equal(0.2, schemaRoute.Temperature);
 
         var allRoutes = await router.GetAllRoutesAsync();

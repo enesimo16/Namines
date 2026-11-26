@@ -36,15 +36,26 @@ public class AIDbaService : IAIDbaService
         // AŞAMA A: Yerel Linter Kuralları (Local Rule Engine)
         RunLocalRules(schema, issues);
 
-        // AŞAMA B: AI Destekli Derin DBA Analizi (Groq API)
+        // AŞAMA B: AI Destekli Derin DBA Analizi
         try
         {
             var aiIssues = await _dbaAnalyzer.AnalyzeSchemaDbaAsync(schema, dbType);
             if (aiIssues != null && aiIssues.Count > 0)
             {
+                var seenKeys = new HashSet<string>(
+                    issues.Select(i => $"{i.RuleId}|{i.TableName}|{i.ColumnName}"),
+                    StringComparer.OrdinalIgnoreCase);
+
                 foreach (var aiIssue in aiIssues)
                 {
-                    aiIssue.Source = "AI";
+                    // Yalnızca gerçek LLM kaynaklı bulguları al; alt-ajanın yerel bulguları Aşama A'da zaten üretildi.
+                    if (!string.Equals(aiIssue.Source, "AI", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var key = $"{aiIssue.RuleId}|{aiIssue.TableName}|{aiIssue.ColumnName}";
+                    if (!seenKeys.Add(key))
+                        continue;
+
                     issues.Add(aiIssue);
                 }
             }
@@ -93,8 +104,10 @@ public class AIDbaService : IAIDbaService
             foreach (var col in table.Columns)
             {
                 // KURAL 2: DBA-002 - NVARCHAR(MAX) veya TEXT tipi sınırsız kullanımı (FinOps)
-                if ((string.Equals(col.Type, "nvarchar", StringComparison.OrdinalIgnoreCase) || string.Equals(col.Type, "varchar", StringComparison.OrdinalIgnoreCase)) && 
-                    (col.Length == null || col.Length == -1 || string.Equals(col.Length.ToString(), "max", StringComparison.OrdinalIgnoreCase)))
+                if ((string.Equals(col.Type, "nvarchar", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(col.Type, "varchar", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(col.Type, "ntext", StringComparison.OrdinalIgnoreCase)) &&
+                    (col.Length == null || col.Length <= 0))
                 {
                     issues.Add(new DbaIssue
                     {
@@ -110,7 +123,11 @@ public class AIDbaService : IAIDbaService
                 }
 
                 // KURAL 3: DBA-001 - Foreign Key (FK) sütunlarında INDEX eksik (Performance)
-                if (col.IsFK && (col.DefaultValue == null || !col.DefaultValue.Contains("Indexed")))
+                var hasLeadingIndex = col.IsPK ||
+                    table.Indexes.Any(ix => ix.Columns.Count > 0 && string.Equals(ix.Columns[0].ColumnId, col.Id, StringComparison.OrdinalIgnoreCase)) ||
+                    table.Uniques.Any(u => u.ColumnIds.Count > 0 && string.Equals(u.ColumnIds[0], col.Id, StringComparison.OrdinalIgnoreCase));
+
+                if (col.IsFK && !hasLeadingIndex)
                 {
                     issues.Add(new DbaIssue
                     {
@@ -127,11 +144,12 @@ public class AIDbaService : IAIDbaService
 
                 // KURAL 4: DBA-SEC-001 - KVKK/PII Hassas Veri Algılama (Security)
                 var colLower = (col.Name ?? string.Empty).ToLowerInvariant();
-                if (!string.IsNullOrEmpty(col.Name) && 
-                    (colLower.Contains("sifre") || colLower.Contains("password") || colLower.Contains("tckn") || 
-                     colLower.Contains("identityno") || colLower.Contains("kredikarti") || colLower.Contains("creditcard") || 
-                     colLower.Contains("phone") || colLower.Contains("telefon") || colLower.Contains("email") || 
-                     colLower.Contains("address") || colLower.Contains("adres")) && 
+                if (!string.IsNullOrEmpty(col.Name) &&
+                    !colLower.EndsWith("_hash", StringComparison.Ordinal) &&
+                    (colLower.Contains("sifre") || colLower.Contains("password") || colLower.Contains("tckn") ||
+                     colLower.Contains("identityno") || colLower.Contains("kredikarti") || colLower.Contains("creditcard") ||
+                     colLower.Contains("phone") || colLower.Contains("telefon") || colLower.Contains("email") ||
+                     colLower.Contains("address") || colLower.Contains("adres")) &&
                     (col.DefaultValue == null || (!col.DefaultValue.Contains("Secured") && !col.DefaultValue.Contains("Encrypted"))))
                 {
                     issues.Add(new DbaIssue

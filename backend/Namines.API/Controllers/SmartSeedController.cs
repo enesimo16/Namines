@@ -93,7 +93,7 @@ public class SmartSeedController : ControllerBase
                 {
                     _logger.LogInformation("SmartSeed: Cache HIT.");
                     _usage.RecordServedWithoutModel(); // önbellekten: modele gidilmedi
-                    var cachedResult = JsonSerializer.Deserialize<SmartSeedResult>(cached, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    var cachedResult = JsonSerializer.Deserialize<SmartSeedResult>(cached, SchemaJsonOptions.Default);
                     if (cachedResult != null)
                     {
                         return Ok(cachedResult);

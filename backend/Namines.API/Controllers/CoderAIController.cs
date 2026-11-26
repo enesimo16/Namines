@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -73,7 +74,7 @@ public class CoderAIController : ControllerBase
             using var scope = _scopeFactory.CreateScope();
             var sp = scope.ServiceProvider;
 
-            // Set up a mock HttpContext in the background thread so that services resolved from DI (like GroqAIService) can access user credentials and context items.
+            // Arka plan iş parçacığında DI üzerinden çözümlenen servislerin (UnifiedAiService gibi) kullanıcı bağlamını okuyabilmesi için HttpContext kur.
             var httpContextAccessor = sp.GetRequiredService<IHttpContextAccessor>();
             var mockContext = new DefaultHttpContext
             {
@@ -84,7 +85,6 @@ public class CoderAIController : ControllerBase
 
             httpContextAccessor.HttpContext = mockContext;
 
-            var aiFactory = sp.GetRequiredService<IAIFactory>();
             var packager = sp.GetRequiredService<ICoderAIPackager>();
             var ddlFactory = sp.GetRequiredService<Namines.Core.Interfaces.IDdlGeneratorFactory>();
 
@@ -131,8 +131,8 @@ public class CoderAIController : ControllerBase
                     {
                         try
                         {
-                            _jobManager.AddLog(jobId, "CoderAI: Coding Streamlit application with Groq AI...");
-                            var aiService = aiFactory.GetService("Groq");
+                            _jobManager.AddLog(jobId, "CoderAI: Coding Streamlit application with AI...");
+                            var aiService = sp.GetRequiredService<IAIService>();
                             appPyContent = await aiService.GenerateStreamlitAppAsync(request.Schema, request.DbType);
                             
                             try
@@ -147,7 +147,10 @@ public class CoderAIController : ControllerBase
                         catch (Exception aiEx)
                         {
                             _logger.LogWarning(aiEx, "CoderAI [{JobId}]: AI Streamlit code generation failed. Falling back to programmatic template engine...", jobId);
-                            _jobManager.AddLog(jobId, "WARNING: AI quota exceeded. Generating Streamlit app with C# template engine for your developer package...");
+                            var fallbackWarning = aiEx is AiRateLimitException
+                                ? "WARNING: AI rate limit / quota exceeded. Generating Streamlit app with C# template engine for your developer package..."
+                                : "WARNING: AI generation unavailable; falling back to C# template engine for your developer package...";
+                            _jobManager.AddLog(jobId, fallbackWarning);
                             appPyContent = GenerateStreamlitAppProgrammatically(request.Schema, request.DbType.ToString());
                         }
                     }
@@ -164,7 +167,9 @@ public class CoderAIController : ControllerBase
                 var tempZipPath = await packager.PackageAsZipAsync(appPyContent, sqlContent, request.DbType, request.Schema.Name);
 
                 // Copy generated ZIP to outputs directory under target controller's jobId
-                var targetPath = Path.Combine(Directory.GetCurrentDirectory(), "Outputs", $"coderai_{jobId}.zip");
+                var outputsDir = Path.Combine(Directory.GetCurrentDirectory(), "Outputs");
+                Directory.CreateDirectory(outputsDir);
+                var targetPath = Path.Combine(outputsDir, $"coderai_{jobId}.zip");
                 if (System.IO.File.Exists(targetPath))
                 {
                     System.IO.File.Delete(targetPath);
@@ -205,30 +210,45 @@ public class CoderAIController : ControllerBase
             return;
         }
 
-        if (job.UserId != null && job.UserId != CurrentUserId)
+        if (string.IsNullOrEmpty(job.UserId) ||
+            !string.Equals(job.UserId, CurrentUserId, StringComparison.Ordinal))
         {
             Response.StatusCode = 403;
             return;
         }
 
         var ct = HttpContext.RequestAborted;
-        var tcs = new TaskCompletionSource();
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var writeLock = new SemaphoreSlim(1, 1);
+        var inFlightWrites = new ConcurrentBag<Task>();
 
         async Task WriteLineAsync(string msg)
         {
             if (ct.IsCancellationRequested) return;
+            var safeLine = (msg ?? string.Empty).Replace("\r", string.Empty, StringComparison.Ordinal).Replace('\n', ' ');
+            var acquired = false;
             try
             {
-                await Response.WriteAsync($"data: {msg}\n\n", ct);
+                await writeLock.WaitAsync(ct);
+                acquired = true;
+                await Response.WriteAsync($"data: {safeLine}\n\n", ct);
                 await Response.Body.FlushAsync(ct);
             }
-            catch { /* client disconnected */ }
+            catch (OperationCanceledException) { /* client disconnected */ }
+            catch (ObjectDisposedException) { /* response stream closed */ }
+            finally
+            {
+                if (acquired)
+                {
+                    try { writeLock.Release(); } catch (ObjectDisposedException) { }
+                }
+            }
         }
 
         void OnProgress(string jId, string log)
         {
             if (jId != jobId) return;
-            WriteLineAsync(log).GetAwaiter().GetResult();
+            inFlightWrites.Add(WriteLineAsync(log));
         }
 
         void OnCompleted(string jId)
@@ -256,6 +276,13 @@ public class CoderAIController : ControllerBase
             // Wait for completion signal or client disconnect
             await Task.WhenAny(tcs.Task, Task.Delay(Timeout.Infinite, ct));
 
+            // Devam eden progress yazımlarının writeLock elden çıkmadan bitmesini bekle.
+            var pending = inFlightWrites.ToArray();
+            if (pending.Length > 0)
+            {
+                try { await Task.WhenAll(pending); } catch { /* ignore */ }
+            }
+
             // Finalize
             if (job.Status == "Done" && !string.IsNullOrEmpty(job.DownloadUrl))
             {
@@ -267,6 +294,11 @@ public class CoderAIController : ControllerBase
         {
             _jobManager.OnProgressUpdated -= OnProgress;
             _jobManager.OnJobCompleted -= OnCompleted;
+            var trailing = inFlightWrites.ToArray();
+            if (trailing.Length > 0)
+            {
+                try { await Task.WhenAll(trailing); } catch { /* ignore */ }
+            }
         }
     }
 
@@ -280,14 +312,15 @@ public class CoderAIController : ControllerBase
         if (job == null)
             return NotFound("Zip file not found.");
 
-        if (job.UserId != null && job.UserId != CurrentUserId)
+        if (string.IsNullOrEmpty(job.UserId) ||
+            !string.Equals(job.UserId, CurrentUserId, StringComparison.Ordinal))
             return Forbid();
 
         var filePath = Path.Combine(Directory.GetCurrentDirectory(), "Outputs", $"coderai_{jobId}.zip");
         if (!System.IO.File.Exists(filePath))
             return NotFound("Zip file not found.");
 
-        var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read);
+        var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         return File(stream, "application/zip", $"admin_panel_{jobId}.zip");
     }
 
@@ -327,7 +360,7 @@ public class CoderAIController : ControllerBase
         sb.AppendLine("]");
         sb.AppendLine("selected_table = st.sidebar.selectbox('Select Table', tables)");
         sb.AppendLine();
-        sb.AppendLine("st.subheader(f'Table: {selected_table}')");
+        sb.AppendLine("st.subheader('Table: ' + str(selected_table))");
         sb.AppendLine();
         foreach (var t in schema.Tables)
         {
@@ -357,7 +390,7 @@ public class CoderAIController : ControllerBase
                 }
                 else
                 {
-                    sb.AppendLine($"        row['{PyStr(col.Name)}'] = f'{PyStr(t.Name)}_{PyStr(col.Name)}_{{i}}'");
+                    sb.AppendLine($"        row['{PyStr(col.Name)}'] = '{PyStr(t.Name)}_{PyStr(col.Name)}_' + str(i)");
                 }
             }
             sb.AppendLine("        data.append(row)");
@@ -365,7 +398,7 @@ public class CoderAIController : ControllerBase
             sb.AppendLine("    st.dataframe(df, use_container_width=True)");
             sb.AppendLine();
             sb.AppendLine("    st.markdown('### Add New Record')");
-            sb.AppendLine("    with st.form(key=f'add_form_{selected_table}'):");
+            sb.AppendLine("    with st.form(key='add_form_' + str(selected_table)):");
             foreach (var col in t.Columns)
             {
                 if (col.IsPK) continue;

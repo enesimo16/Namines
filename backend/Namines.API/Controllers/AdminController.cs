@@ -237,6 +237,7 @@ public class AdminController : ControllerBase
         if (page < 1) page = 1;
         if (pageSize < 5) pageSize = 5;
         if (pageSize > 100) pageSize = 100;
+        if (pageSize > 100) pageSize = 100;
 
         // Plan Billing'de, kimlik Identity'de: plan suzgeci once Billing'den kimlik kumesine cevrilir.
         IReadOnlyCollection<string>? restrict = null, exclude = null;
@@ -661,6 +662,7 @@ public class AdminController : ControllerBase
 
         if (page < 1) page = 1;
         if (pageSize < 5) pageSize = 5;
+        if (pageSize > 100) pageSize = 100;
 
         var totalProjects = await _studio.CountProjectsAsync();
 

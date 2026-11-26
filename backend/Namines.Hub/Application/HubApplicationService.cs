@@ -337,13 +337,13 @@ internal sealed class HubApplicationService : IHubApplicationService, IProjectRe
 
         if (!string.IsNullOrWhiteSpace(criteria.Category))
         {
-            var cat = criteria.Category.Trim().ToLower();
+            var cat = criteria.Category.Trim().ToLowerInvariant();
             q = q.Where(r => r.Category.ToLower() == cat);
         }
 
         if (!string.IsNullOrWhiteSpace(criteria.DbType))
         {
-            var engine = criteria.DbType.Trim().ToLower();
+            var engine = criteria.DbType.Trim().ToLowerInvariant();
             q = q.Where(r => r.ProjectDbType.ToLower() == engine);
         }
 

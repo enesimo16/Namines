@@ -27,10 +27,10 @@ public class PostgresDdlGenerator : IDdlGenerator
             for (int i = 0; i < table.Columns.Count; i++)
             {
                 var col = table.Columns[i];
-                var rawType = col.Type.ToUpperInvariant();
+                var rawType = (col.Type ?? string.Empty).Trim().ToUpperInvariant();
 
                 // SERIAL/BIGSERIAL kısayolu tip eşlemesinden ÖNCE, ham kanonik tip
-                // üzerinden karar verilir — böylece yalnızca gerçek PK INT/BIGINT
+                // üzerinden karar verilir — böylece yalnızca gerçek PK INT/BIGINT/SMALLINT
                 // kolonları otomatik artan olur.
                 string type;
                 var generated = IdentityPolicy.IsGenerated(col, pkColumns.Count);
@@ -38,9 +38,10 @@ public class PostgresDdlGenerator : IDdlGenerator
                 // Enum'a bağlı kolon kendi tipini enum'dan alır; motorun karşılığı
                 // yoksa metin tipine + CHECK'e düşer (bkz. EnumSql).
                 if (enumType is not null) type = enumType;
-                else if (generated && rawType == "INT") type = "SERIAL";
+                else if (generated && rawType is "INT" or "INTEGER") type = "SERIAL";
+                else if (generated && rawType == "SMALLINT") type = "SMALLSERIAL";
                 else if (generated && rawType == "BIGINT") type = "BIGSERIAL";
-                else type = TypeSql.Map(col.Type, col.Length, col.Scale, DatabaseType.PostgreSQL);
+                else type = TypeSql.Map(col.Type ?? string.Empty, col.Length, col.Scale, DatabaseType.PostgreSQL);
 
                 var nullStr = col.IsNullable ? "NULL" : "NOT NULL";
                 var defaultValue = DefaultValueSql.Translate(col.DefaultValue, DatabaseType.PostgreSQL);

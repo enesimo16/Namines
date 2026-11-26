@@ -137,9 +137,9 @@ public class EfCoreGeneratorService : IEfCoreGenerator
         var type = dbType.ToUpperInvariant();
         string csharpType = "string";
 
-        if (type.Contains("INT")) csharpType = "int";
-        else if (type.Contains("BIGINT")) csharpType = "long";
+        if (type.Contains("BIGINT")) csharpType = "long";
         else if (type.Contains("SMALLINT") || type.Contains("TINYINT")) csharpType = "short";
+        else if (type.Contains("INT")) csharpType = "int";
         else if (type.Contains("BIT") || type.Contains("BOOL")) csharpType = "bool";
         else if (type.Contains("DECIMAL") || type.Contains("NUMERIC")) csharpType = "decimal";
         else if (type.Contains("FLOAT") || type.Contains("REAL")) csharpType = "double";

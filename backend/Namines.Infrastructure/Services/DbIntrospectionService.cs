@@ -108,30 +108,18 @@ public sealed class DbIntrospectionService : IDbIntrospectionService
         // tersi, bir hostu numaraymış gibi atlardı). Bu ayrım `UserDbConnection.
         // Create`'in AYNI `dbType` değerine göre hangi sürücüyü seçtiğiyle
         // birebir örtüşüyor — burada yeni bir güven sınırı açılmıyor.
-        var isPostgres = dbType.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)
-            || dbType.Equals("Postgres", StringComparison.OrdinalIgnoreCase);
+        var isMultiHostDialect =
+            dbType.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase) ||
+            dbType.Equals("Postgres", StringComparison.OrdinalIgnoreCase) ||
+            dbType.Equals("MySQL", StringComparison.OrdinalIgnoreCase) ||
+            dbType.Equals("MariaDB", StringComparison.OrdinalIgnoreCase);
 
         var hosts = new List<string>();
         foreach (Match m in Regex.Matches(cs, pattern, RegexOptions.IgnoreCase))
         {
             var raw = m.Groups[1].Value.Trim();
-
-            if (isPostgres)
-            {
-                // "host1:port1,host2:port2" — virgül BÜTÜN host[:port] çiftlerini
-                // ayırıyor; port'tan değil.
-                foreach (var segment in raw.Split(','))
-                {
-                    var host = segment.Trim().Split(':', '/')[0].Trim();
-                    if (host.Length > 0) hosts.Add(host);
-                }
-            }
-            else
-            {
-                // MSSQL: "host,port" → "host". Oracle EZConnect: "host:port/SID" → "host".
-                var host = raw.Split(',', ':', '/')[0].Trim();
-                if (host.Length > 0) hosts.Add(host);
-            }
+            foreach (var host in ExtractHostsFromValue(raw, isMultiHostDialect, stripProtocolPrefix: false))
+                hosts.Add(host);
         }
 
         // Anahtar ADI tahminine güvenmeden: sürücünün builder'ının BAĞLANACAĞI host'u da
@@ -145,6 +133,80 @@ public sealed class DbIntrospectionService : IDbIntrospectionService
         return hosts;
     }
 
+    private static IEnumerable<string> ExtractHostsFromValue(
+        string rawValue,
+        bool isMultiHostDialect,
+        bool stripProtocolPrefix)
+    {
+        if (string.IsNullOrWhiteSpace(rawValue))
+            yield break;
+
+        var normalized = stripProtocolPrefix
+            ? Regex.Replace(rawValue.Trim(), @"^(?:tcp|np|lpc):", string.Empty, RegexOptions.IgnoreCase)
+            : rawValue.Trim();
+
+        // Postgres + MySQL/MariaDB virgülle ayrılmış çoklu-host (failover) destekler.
+        // MSSQL'de "host,1433" port belirtir; virgül sonrası tamsayı port değilse failover enjeksiyonu riski
+        // sayıp virgülden de böleriz ki kimse "Server=public.com,10.0.0.1" ile kaçamasın.
+        IEnumerable<string> segments;
+        if (isMultiHostDialect)
+        {
+            segments = normalized.Split(',');
+        }
+        else
+        {
+            var commaIdx = normalized.IndexOf(',');
+            if (commaIdx >= 0)
+            {
+                var afterComma = normalized[(commaIdx + 1)..].Split('\\', '/')[0].Trim();
+                segments = int.TryParse(afterComma, out _)
+                    ? new[] { normalized[..commaIdx] }
+                    : normalized.Split(',');
+            }
+            else
+            {
+                segments = new[] { normalized };
+            }
+        }
+
+        foreach (var rawSegment in segments)
+        {
+            var seg = rawSegment.Trim();
+            if (seg.Length == 0)
+                throw new InvalidOperationException("Connection string contains an empty host segment.");
+
+            // Köşeli parantezli IPv6: [::1]:5432 or [2001:db8::1]/db
+            if (seg.StartsWith('['))
+            {
+                var closeBracket = seg.IndexOf(']');
+                if (closeBracket <= 1)
+                    throw new InvalidOperationException("Connection string contains a malformed IPv6 host.");
+
+                var ipv6Host = seg[1..closeBracket].Trim();
+                if (!System.Net.IPAddress.TryParse(ipv6Host, out _))
+                    throw new InvalidOperationException("Connection string contains an invalid bracketed IPv6 host.");
+
+                yield return ipv6Host;
+                continue;
+            }
+
+            // Çıplak IPv6 (ör. "::1" veya "fe80::1"): iki nokta karakterine bölünmemeli!
+            var slashCut = seg.IndexOfAny(new[] { '/', '\\' });
+            var beforeSlash = slashCut >= 0 ? seg[..slashCut].Trim() : seg;
+            if (System.Net.IPAddress.TryParse(beforeSlash, out _))
+            {
+                yield return beforeSlash;
+                continue;
+            }
+
+            var host = beforeSlash.Split(':')[0].Trim();
+            if (host.Length == 0)
+                throw new InvalidOperationException("Connection string contains a malformed host segment.");
+
+            yield return host;
+        }
+    }
+
     /// <summary>
     /// Sürücünün connection-string builder'ının çözdüğü host(lar). Builder bozuk dizede
     /// fırlatırsa boş döner: aynı builder <c>UserDbConnection.Create</c>'te de fırlatır ve
@@ -154,7 +216,7 @@ public sealed class DbIntrospectionService : IDbIntrospectionService
     {
         string? raw = null;
         string? failoverPartner = null;
-        var isPostgres = false;
+        var isMultiHostDialect = false;
         try
         {
             switch (dbType.ToUpperInvariant())
@@ -170,11 +232,12 @@ public sealed class DbIntrospectionService : IDbIntrospectionService
                 case "POSTGRESQL":
                 case "POSTGRES":
                     raw = new NpgsqlConnectionStringBuilder(cs).Host;
-                    isPostgres = true;
+                    isMultiHostDialect = true;
                     break;
                 case "MYSQL":
                 case "MARIADB":
                     raw = new MySqlConnectionStringBuilder(cs).Server;
+                    isMultiHostDialect = true;
                     break;
                 case "ORACLE":
                     raw = new OracleConnectionStringBuilder(cs).DataSource;
@@ -186,23 +249,16 @@ public sealed class DbIntrospectionService : IDbIntrospectionService
             yield break;
         }
 
-        if (string.IsNullOrWhiteSpace(raw)) yield break;
-
-        // "tcp:host,1433" / "np:host" / "lpc:host": SqlClient protokol önekini atıp host'a bağlanıyor.
-        var value = Regex.Replace(raw.Trim(), @"^(?:tcp|np|lpc):", string.Empty, RegexOptions.IgnoreCase);
-
-        var segments = isPostgres ? value.Split(',') : new[] { value };
-        foreach (var segment in segments)
+        if (!string.IsNullOrWhiteSpace(raw))
         {
-            var host = segment.Trim().Split(',', ':', '/', '\\')[0].Trim();
-            if (host.Length > 0) yield return host;
+            foreach (var h in ExtractHostsFromValue(raw, isMultiHostDialect, stripProtocolPrefix: true))
+                yield return h;
         }
 
         if (!string.IsNullOrWhiteSpace(failoverPartner))
         {
-            var partner = Regex.Replace(failoverPartner.Trim(), @"^(?:tcp|np|lpc):", string.Empty, RegexOptions.IgnoreCase);
-            var partnerHost = partner.Split(',', ':', '/', '\\')[0].Trim();
-            if (partnerHost.Length > 0) yield return partnerHost;
+            foreach (var partnerHost in ExtractHostsFromValue(failoverPartner, isMultiHostDialect: false, stripProtocolPrefix: true))
+                yield return partnerHost;
         }
     }
 
@@ -936,11 +992,11 @@ public sealed class DbIntrospectionService : IDbIntrospectionService
                     ? OracleNumberType(precision, scale)
                     : NormalizeType(dataType);
 
-                // DECIMAL/NUMERIC'te uzunluk CHARACTER_MAXIMUM_LENGTH'te değil
-                // NUMERIC_PRECISION'da durur. Ölçeği 0 olan bir sayı zaten tam sayıdır;
-                // "(10,0)" yazmak gürültü olurdu, o yüzden yalnızca >0 taşınıyor.
+                // MSSQL NVARCHAR(MAX)/VARCHAR(MAX)/VARBINARY(MAX) CHARACTER_MAXIMUM_LENGTH = -1 döner;
+                // negatif uzunluk varchar(-1) bozuk DDL üreteceği için null'a normalize edilir.
+                var normalizedMaxLen = maxLen is > 0 ? maxLen : null;
                 var isNumeric = canonicalType is "DECIMAL";
-                var length = isNumeric ? (maxLen ?? precision) : maxLen;
+                var length = isNumeric ? (normalizedMaxLen ?? precision) : normalizedMaxLen;
                 var columnScale = isNumeric && scale is > 0 ? scale : null;
 
                 if (!tables.TryGetValue(tableName, out var table))

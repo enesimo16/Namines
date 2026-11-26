@@ -76,7 +76,7 @@ public class DatabaseExecutorService : IDatabaseExecutor
                 "server, not a database you own. Download the generated script and run it locally.");
 
         var checkedAny = false;
-        foreach (var host in ExtractHosts(connectionString, dbType))
+        foreach (var host in DbIntrospectionService.ExtractHosts(connectionString, dbType.ToString()))
         {
             checkedAny = true;
             if (!_hostPolicy.IsHostAllowed(host, out var denyReason))
@@ -90,76 +90,6 @@ public class DatabaseExecutorService : IDatabaseExecutor
         if (!checkedAny)
             throw new InvalidOperationException(
                 "The connection string does not name a host that could be checked.");
-    }
-
-    private static IEnumerable<string> ExtractHosts(string connectionString, DatabaseType dbType)
-    {
-        string? raw = null;
-        string? failoverPartner = null;
-        try
-        {
-            switch (dbType)
-            {
-                case DatabaseType.MSSQL:
-                    var sqlBuilder = new SqlConnectionStringBuilder(connectionString);
-                    raw = sqlBuilder.DataSource;
-                    // Failover Partner de bir bağlantı hedefi; doğrulanmazsa iç ağa yedek kapı olur.
-                    failoverPartner = sqlBuilder.FailoverPartner;
-                    break;
-                case DatabaseType.PostgreSQL:
-                    raw = new NpgsqlConnectionStringBuilder(connectionString).Host;
-                    break;
-                case DatabaseType.MySQL:
-                case DatabaseType.MariaDB:
-                    raw = new MySqlConnectionStringBuilder(connectionString).Server;
-                    break;
-                case DatabaseType.Oracle:
-                    raw = new OracleConnectionStringBuilder(connectionString).DataSource;
-                    break;
-                case DatabaseType.SQLite:
-                    // Buraya ULAŞILMIYOR: ValidateConnectionTarget SQLite'ı daha önce
-                    // reddediyor (bkz. oradaki not). Dal savunma olarak duruyor —
-                    // silinip ileride yeniden çağrılsa sessizce boş dönmesin.
-                    throw new InvalidOperationException(
-                        "SQLite has no network host to validate.");
-            }
-        }
-        catch { yield break; } // parse edilemiyorsa host çıkarımı yapılamaz
-
-        if (string.IsNullOrWhiteSpace(raw)) yield break;
-
-        // Çoklu host (Postgres/MySQL virgülle) + MSSQL "tcp:host,1433\\instance" gibi biçimleri normalize et.
-        foreach (var part in raw.Split(','))
-        {
-            var h = part.Trim();
-            var protoIdx = h.IndexOf(':');
-            // "tcp:host" / "host:port" — protokol veya port ayır
-            if (protoIdx >= 0)
-            {
-                var left = h.Substring(0, protoIdx);
-                if (left.Equals("tcp", StringComparison.OrdinalIgnoreCase) || left.Equals("np", StringComparison.OrdinalIgnoreCase))
-                    h = h.Substring(protoIdx + 1);
-                else
-                    h = left; // host:port
-            }
-            var slashIdx = h.IndexOfAny(new[] { '\\', '/' });
-            if (slashIdx >= 0) h = h.Substring(0, slashIdx); // named instance / service
-            h = h.Trim();
-            if (!string.IsNullOrEmpty(h)) yield return h;
-        }
-
-        if (!string.IsNullOrWhiteSpace(failoverPartner))
-        {
-            var partner = failoverPartner.Trim();
-            var colon = partner.IndexOf(':');
-            if (colon >= 0 && (partner[..colon].Equals("tcp", StringComparison.OrdinalIgnoreCase)
-                               || partner[..colon].Equals("np", StringComparison.OrdinalIgnoreCase)))
-                partner = partner[(colon + 1)..];
-            var cut = partner.IndexOfAny(new[] { ',', ':', '\\', '/' });
-            if (cut >= 0) partner = partner[..cut];
-            partner = partner.Trim();
-            if (partner.Length > 0) yield return partner;
-        }
     }
 
     public async Task<bool> TestConnectionAsync(
@@ -277,18 +207,12 @@ public class DatabaseExecutorService : IDatabaseExecutor
         }
     }
 
-    private DbConnection CreateConnection(string connectionString, DatabaseType dbType)
+    private static DbConnection CreateConnection(string connectionString, DatabaseType dbType)
     {
-        return dbType switch
-        {
-            DatabaseType.MSSQL      => new SqlConnection(connectionString),
-            DatabaseType.PostgreSQL => new NpgsqlConnection(connectionString),
-            DatabaseType.MySQL      => new MySqlConnection(connectionString),
-            DatabaseType.MariaDB    => new MySqlConnection(connectionString),
-            DatabaseType.SQLite     => new SqliteConnection(connectionString),
-            DatabaseType.Oracle     => new OracleConnection(connectionString),
-            _ => throw new NotSupportedException($"Database type {dbType} is not supported for execution.")
-        };
+        var dbName = dbType.ToString();
+        var host = DbIntrospectionService.ExtractHost(connectionString, dbName);
+        var requireTls = UserDbConnection.ShouldRequireTls(host);
+        return UserDbConnection.Create(connectionString, dbName, requireTls);
     }
 
     private string[] SplitScript(string script, DatabaseType dbType)

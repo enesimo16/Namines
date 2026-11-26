@@ -171,7 +171,7 @@ public class BranchTestRunnerService : IBranchTestRunner, IDisposable
             var (createDbExit, createDbOut) = dbType switch
             {
                 DatabaseType.MSSQL => await ExecuteCommandAsync(containerId,
-                    new[] { "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "Namines_Secure123!", "-C", "-b", "-Q",
+                    new[] { "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "Namines_Secure123!", "-C", "-X", "-b", "-Q",
                         "IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'naminesdb') CREATE DATABASE naminesdb;" }, ct),
                 DatabaseType.MySQL => (0, ""), // MYSQL_DATABASE env değişkeni ile zaten oluşturuluyor
                 _ => (0, "") // POSTGRES_DB env değişkeni ile zaten oluşturuluyor
@@ -184,7 +184,7 @@ public class BranchTestRunnerService : IBranchTestRunner, IDisposable
 
             var schemaCmd = dbType switch
             {
-                DatabaseType.MSSQL => new[] { "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "Namines_Secure123!", "-C", "-b", "-d", "naminesdb", "-i", "/tmp/schema.sql" },
+                DatabaseType.MSSQL => new[] { "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "Namines_Secure123!", "-C", "-X", "-b", "-d", "naminesdb", "-i", "/tmp/schema.sql" },
                 DatabaseType.PostgreSQL => new[] { "sh", "-c", "PGPASSWORD=Namines_Secure123! psql -U postgres -d naminesdb -f /tmp/schema.sql -v ON_ERROR_STOP=1" },
                 // Hazırlık kontrolüyle AYNI yolu kullanmalı: biri soket biri TCP olsaydı,
                 // kontrolün kanıtladığı sunucu ile şemanın gittiği sunucu farklı olabilirdi.
@@ -303,7 +303,7 @@ public class BranchTestRunnerService : IBranchTestRunner, IDisposable
             // Init sunucusu --skip-networking ile açıldığı için TCP'yi YALNIZCA asıl sunucu
             // dinliyor; kontrolü oraya taşımak yarışı tamamen kapatıyor.
             DatabaseType.MySQL => new[] { "sh", "-c", MySqlClient + " -e 'SELECT 1;'" },
-            DatabaseType.MSSQL => new[] { "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "Namines_Secure123!", "-C", "-b", "-Q", "SELECT 1" },
+            DatabaseType.MSSQL => new[] { "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "Namines_Secure123!", "-C", "-X", "-b", "-Q", "SELECT 1" },
             _ => new[] { "echo", "ready" }
         };
 
@@ -351,15 +351,15 @@ public class BranchTestRunnerService : IBranchTestRunner, IDisposable
         var tempFile = Path.Combine(Path.GetTempPath(), $"namines_run_test_{Guid.NewGuid():N}.db");
         try
         {
-            await using var conn = new SqliteConnection($"Data Source={tempFile}");
+            await using var conn = new SqliteConnection($"Data Source={tempFile};Pooling=False");
             await conn.OpenAsync(ct);
 
-            foreach (var statement in ddl.Split(';', StringSplitOptions.RemoveEmptyEntries)
-                         .Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith("--")))
+            foreach (var statement in SqlScriptSplitter.SplitStatements(ddl))
             {
                 try
                 {
                     await using var cmd = conn.CreateCommand();
+                    cmd.CommandTimeout = 10;
                     cmd.CommandText = statement;
                     await cmd.ExecuteNonQueryAsync(ct);
                 }

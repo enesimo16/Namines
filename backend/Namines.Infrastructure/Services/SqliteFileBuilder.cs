@@ -31,10 +31,10 @@ public static class SqliteFileBuilder
             {
                 await conn.OpenAsync(ct);
 
-                foreach (var statement in ddl.Split(';', StringSplitOptions.RemoveEmptyEntries)
-                             .Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith("--")))
+                foreach (var statement in SqlScriptSplitter.SplitStatements(ddl))
                 {
                     await using var cmd = conn.CreateCommand();
+                    cmd.CommandTimeout = 10;
                     cmd.CommandText = statement;
                     await cmd.ExecuteNonQueryAsync(ct);
                 }

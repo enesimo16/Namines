@@ -125,7 +125,7 @@ namespace Namines.API.Controllers
                 dailyLimit = defaultQuota.DailyLimit,
                 used = defaultQuota.DailyUsageCount,
                 remaining = Math.Max(0, defaultQuota.DailyLimit - defaultQuota.DailyUsageCount),
-                resetAt = defaultQuota.LastResetDate.AddHours(3).Date.AddDays(1).AddHours(-3).ToString("o")
+                resetAt = DateTime.SpecifyKind(defaultQuota.LastResetDate.Date.AddDays(1), DateTimeKind.Utc).ToString("o")
             };
 
             var token = GenerateJwtToken(user);
@@ -192,7 +192,7 @@ namespace Namines.API.Controllers
                 dailyLimit = quota.DailyLimit,
                 used = quota.DailyUsageCount,
                 remaining = user.IsDev ? int.MaxValue : Math.Max(0, quota.DailyLimit - quota.DailyUsageCount),
-                resetAt = quota.LastResetDate.Date.AddDays(1).ToString("o")
+                resetAt = DateTime.SpecifyKind(quota.LastResetDate.Date.AddDays(1), DateTimeKind.Utc).ToString("o")
             };
 
             var token = GenerateJwtToken(user);

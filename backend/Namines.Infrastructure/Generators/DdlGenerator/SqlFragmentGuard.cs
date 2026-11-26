@@ -169,6 +169,31 @@ internal static class SqlFragmentGuard
         string.Concat((text ?? string.Empty).Select(c => IsLineOrControl(c) ? ' ' : c))
             .Replace("*/", "* /", StringComparison.Ordinal);
 
+    private static readonly Regex UnsafeBodyPattern = new(
+        @"(?im)(^\s*(?:\\!|!!|\\copy\b|\\i\b|\\o\b|\\q\b)|" +
+        @"\bxp_cmdshell\b|\bsp_configure\b|\bopenrowset\b|\bopendatasource\b|" +
+        @"\bcopy\b[\s\S]{0,160}\bprogram\b|\battach\s+database\b|\bload_extension\s*\(|" +
+        @"\bpragma\s+writable_schema\b|\binto\s+(?:outfile|dumpfile)\b|\bload_file\s*\(|" +
+        @"\butl_file\b|\bdbms_scheduler\b|\bdrop\s+(?:database|schema)\b)",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// Tetikleyici ve saklı yordam gövdelerinde OS komut çalıştırma, dosya sistemi ekleme
+    /// (<c>ATTACH DATABASE</c>, <c>COPY ... PROGRAM</c>) veya istemci meta-komutu gibi tehlikeli
+    /// kalıpları engeller; geçerli SQL/PL-SQL gövdelerini bozmaz.
+    /// </summary>
+    public static string EnsureSafeProgrammabilityBody(string body, string what, DatabaseType engine)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+            throw Reject(what, "empty body", body ?? string.Empty);
+
+        var trimmed = body.Trim();
+        if (UnsafeBodyPattern.IsMatch(trimmed))
+            throw Reject(what, "a forbidden system, file-access, or shell meta-command pattern", trimmed);
+
+        return trimmed;
+    }
+
     private static bool IsLineOrControl(char c) =>
         char.IsControl(c) ||
         CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;

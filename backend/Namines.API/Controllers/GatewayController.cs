@@ -154,6 +154,7 @@ public class GatewayController : ControllerBase
     private readonly ITenantProjectAuthority _authority;
     private readonly IStudioProjects _projects;
     private readonly IStudioBranches _branches;
+    private readonly IAiUsageTracker? _aiUsage;
 
     public GatewayController(
         IGatewayService gateway, IGatewayRequestGate gate, IGatewayAuditLog audit, IUsageMeter usage, IConfiguration configuration,
@@ -162,7 +163,8 @@ public class GatewayController : ControllerBase
         ISqlWorkbenchService workbench,
         ITenantProjectAuthority authority,
         IStudioProjects projects,
-        IStudioBranches branches)
+        IStudioBranches branches,
+        IAiUsageTracker? aiUsage = null)
     {
         _authority = authority;
         _projects = projects;
@@ -179,6 +181,7 @@ public class GatewayController : ControllerBase
         _secrets = secrets;
         _studio = studio;
         _introspection = introspection;
+        _aiUsage = aiUsage;
     }
 
     private readonly ISqlWorkbenchService _workbench;
@@ -197,14 +200,6 @@ public class GatewayController : ControllerBase
 
     /// <summary>API anahtarının taşındığı başlık.</summary>
     public const string ApiKeyHeader = "X-Namines-Key";
-
-    // Frontend enum'ları JSON'a string yazıyor; dönüştürücü olmadan
-    // Deserialize<DatabaseSchema> patlar (BranchController ile aynı gerekçe).
-    private static readonly JsonSerializerOptions SchemaJsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        Converters = { new JsonStringEnumConverter() },
-    };
 
     /// <summary>
     /// İki kimlik yolu var ve yetkileri farklı: oturum (Studio, tablo izni yok) ve API anahtarı (hiçbir tablo
@@ -983,6 +978,9 @@ public class GatewayController : ControllerBase
         if (request.Rows is null || request.Rows.Count == 0)
             return BadRequest(new { message = "At least one row is required." });
 
+        if (request.Rows.Any(r => r is null))
+            return BadRequest(new { message = "Rows cannot contain null entries." });
+
         var (allowed, failure, apiKey) = await AuthorizeAsync(request.TableName, forWrite: true, cancellationToken);
         if (!allowed) return failure!;
 
@@ -995,7 +993,7 @@ public class GatewayController : ControllerBase
                     cancellationToken);
 
                 return (Ok(result), result.InsertedRows);
-            });
+            }, projectId: AuditProjectId(apiKey, request.ConnectionString, null));
     }
 
     /// <summary>
@@ -1104,7 +1102,7 @@ public class GatewayController : ControllerBase
                 connectionString, effectiveDbType, request.Sql, false, cancellationToken);
 
             return (Ok(result), result.AffectedRows);
-        });
+        }, projectId: AuditProjectId(key, request.ConnectionString, request.ProjectId));
     }
 
     /// <summary>Desk SQL konsoluyla aynı sayfa boyutu tavanı — bkz. <see cref="DeskSql"/>.</summary>
@@ -1151,18 +1149,23 @@ public class GatewayController : ControllerBase
         DatabaseSchema schema;
         try
         {
-            schema = JsonSerializer.Deserialize<DatabaseSchema>(project, SchemaJsonOptions) ?? new DatabaseSchema();
+            schema = JsonSerializer.Deserialize<DatabaseSchema>(project, Namines.Core.Models.SchemaJsonOptions.Default) ?? new DatabaseSchema();
         }
         catch (JsonException)
         {
             return BadRequest(new { message = "The saved schema could not be read." });
         }
 
-        // Tanınmayan motorda SESSİZCE PostgreSQL'e düşmek, modele yanlış lehçeyi
-        // söylemek ve o motorda hiç çalışmayacak bir SQL üretmek olurdu — üstelik
-        // hata, kullanıcı sorguyu çalıştırana kadar görünmezdi.
-        if (!Enum.TryParse<Namines.Core.Enums.DatabaseType>(request.DbType, ignoreCase: true, out var engine))
-            return BadRequest(new { message = $"Unknown database engine '{request.DbType}'." });
+        // Bağlantı dizesinin veya kayıtlı projenin lehçesi boş bırakılan request.DbType yerine tercih edilir.
+        var dialectRaw = request.DbType;
+        if (string.IsNullOrWhiteSpace(dialectRaw))
+        {
+            var storedMeta = await _secrets.GetStoredConnectionAsync(key.ProjectId, cancellationToken);
+            dialectRaw = storedMeta?.ConnectionDbType;
+        }
+
+        if (!Enum.TryParse<Namines.Core.Enums.DatabaseType>(dialectRaw, ignoreCase: true, out var engine))
+            return BadRequest(new { message = $"Unknown database engine '{dialectRaw}'." });
 
         // AI bütçesi, Studio'nunkiyle AYNI kaptan harcanıyor: kural
         // IAiQuota'te, burada tekrarlanmıyor. Kendi kopyasını yazdığında üç
@@ -1213,7 +1216,16 @@ public class GatewayController : ControllerBase
             return StatusCode(502, new { message = "The language model could not be reached." });
         }
 
-        // Model gerçekten cevap verdi: bütçe zaten rezerve edildi, faturalama ölçümü işleniyor.
+        // Model gerçekten cevap verdi: gerçek ölçüm varsa tahmini onunla uzlaştır.
+        if (_aiUsage is { HasMeasurement: true })
+        {
+            await _quota.ReconcileAsync(
+                key.CreatedByUserId!,
+                NlQueryTokenEstimate,
+                _aiUsage.TotalTokens,
+                CancellationToken.None);
+        }
+
         await _usage.RecordAsync(key.CreatedByUserId!, UsageResource.AiCall, 1, "query/nl", cancellationToken);
 
         // Model "cevaplayamıyorum" diyebilmeli: uyduran bir sorgu, boş dönenden
@@ -1457,7 +1469,7 @@ public class GatewayController : ControllerBase
         DatabaseSchema schema;
         try
         {
-            schema = JsonSerializer.Deserialize<DatabaseSchema>(latest.SchemaJson, SchemaJsonOptions)
+            schema = JsonSerializer.Deserialize<DatabaseSchema>(latest.SchemaJson, Namines.Core.Models.SchemaJsonOptions.Default)
                      ?? new DatabaseSchema();
         }
         catch (JsonException)

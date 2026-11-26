@@ -157,7 +157,7 @@ POST /api/Schema/plan [SchemaController.Plan] auth=anonymous limit=- (request:Pl
 POST /api/Schema/revise [SchemaController.ReviseSchema] auth= limit=- (request:ReviseRequest:body)
 POST /api/Share/{projectId} [ShareController.CreateShareLink] auth=authorize limit=share-create (projectId:String:route)
 POST /api/SmartSeed/generate [SmartSeedController.GenerateSmartSeed] auth= limit=- (request:SmartSeedRequest:body)
-POST /api/Voice/transcribe [VoiceController.TranscribeAudio] auth= limit=- (audio:IFormFile:form)
+POST /api/Voice/transcribe [VoiceController.TranscribeAudio] auth= limit=- (audio:IFormFile:route)
 POST /api/automation/rules [AutomationController.CreateRule] auth=authorize limit=- (request:CreateAutomationRuleRequest:body)
 POST /api/automation/rules/{id}/test [AutomationController.TestRule] auth=authorize limit=- (id:String:route)
 POST /api/executor/execute [DatabaseExecutorController.ExecuteScript] auth=authorize limit=sensitive (request:ExecutorRequest:body)
