@@ -50,11 +50,35 @@ public sealed class SurgicalMutationSubAgent
             .ToList();
 
         var subgraph = _contextEngine.ExtractSubgraph(workspace.CurrentSchema, focusTables, input.Engine);
+        var skeleton = workspace.Skeleton ?? _contextEngine.BuildSkeleton(workspace.CurrentSchema, input.Engine);
 
         var sb = new StringBuilder();
         sb.AppendLine($"Target Engine: {input.Engine.ToString().ToLowerInvariant()}");
         sb.AppendLine($"Original User Goal: {input.Prompt}");
         sb.AppendLine();
+        if (!string.IsNullOrWhiteSpace(skeleton.CompactTextMap))
+        {
+            sb.AppendLine("L0 SCHEMA SKELETON:");
+            sb.AppendLine(skeleton.CompactTextMap);
+            sb.AppendLine();
+        }
+
+        var includeTenantContracts = directives.Any(d =>
+            d.Code.StartsWith("MT-", StringComparison.OrdinalIgnoreCase) ||
+            d.Code.StartsWith("SEM-", StringComparison.OrdinalIgnoreCase));
+        if (includeTenantContracts)
+        {
+            var tenantTables = workspace.CurrentSchema.Tables
+                .Where(t => SchemaRulePredicates.FindTenantColumn(t) is not null)
+                .Select(t => $"{t.Name}({SchemaRulePredicates.FindTenantColumn(t)!.Name})")
+                .ToList();
+            if (tenantTables.Count > 0)
+            {
+                sb.AppendLine($"TENANT-SCOPED TABLES: {string.Join(", ", tenantTables)}");
+                sb.AppendLine();
+            }
+        }
+
         sb.AppendLine("NEGATIVE CRITIC DIRECTIVES TO FIX:");
         foreach (var d in directives.Take(15))
             sb.AppendLine($"- [{d.Code} / {d.Severity}] Table={d.TableName ?? "*"} Col={d.ColumnName ?? "*"}: {d.ActionableDirective}");
@@ -86,7 +110,8 @@ public sealed class SurgicalMutationSubAgent
                 Temperature: 0.05,
                 ModelHint: input.ModelHint,
                 ProviderHint: input.ProviderHint,
-                FeatureKey: "schema_repair"),
+                FeatureKey: "schema_repair",
+                AllowPartialOnTruncation: true),
             ct).ConfigureAwait(false);
 
         workspace.Swarm.SendMessage(

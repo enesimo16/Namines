@@ -61,7 +61,8 @@ public sealed class TriggerAndProcedureCriticSubAgent
                     SourceSubAgent: nameof(TriggerAndProcedureCriticSubAgent)));
             }
 
-            if (!IsValidTiming(trg.Timing) || !IsValidEvent(trg.Event))
+            if (!SchemaRulePredicates.IsValidTriggerTiming(trg.Timing) ||
+                !SchemaRulePredicates.IsValidTriggerEvent(trg.Event))
             {
                 findings.Add(new MinusFindingItem(
                     Id: $"prog-event-trg-{trg.Id}",
@@ -70,7 +71,7 @@ public sealed class TriggerAndProcedureCriticSubAgent
                     TableName: trg.TableId,
                     ColumnName: null,
                     ProblemDescription: $"Trigger '{trg.Id}' geçersiz Timing/Event ('{trg.Timing}' / '{trg.Event}') taşıyor.",
-                    ActionableDirective: "Timing için Before|After, Event için Insert|Update|Delete kullan.",
+                    ActionableDirective: "Timing için Before|After|InsteadOf, Event için Insert|Update|Delete kullan.",
                     SourceSubAgent: nameof(TriggerAndProcedureCriticSubAgent),
                     IsDeterministicAutoFixable: true));
             }
@@ -129,16 +130,6 @@ public sealed class TriggerAndProcedureCriticSubAgent
 
         return Task.FromResult<IReadOnlyList<MinusFindingItem>>(findings);
     }
-
-    private static bool IsValidTiming(string? timing)
-        => string.Equals(timing, "Before", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(timing, "After", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(timing, "InsteadOf", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsValidEvent(string? ev)
-        => string.Equals(ev, "Insert", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(ev, "Update", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(ev, "Delete", StringComparison.OrdinalIgnoreCase);
 
     private static bool ContainsDestructiveSql(string? sql)
     {

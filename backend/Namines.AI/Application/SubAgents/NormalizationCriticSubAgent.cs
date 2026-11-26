@@ -21,6 +21,17 @@ public sealed class NormalizationCriticSubAgent
         @"^(?<stem>[a-zA-Z_]+?)_?(?<num>\d+)$",
         RegexOptions.Compiled);
 
+    private static readonly HashSet<string> BenignNumberedStems = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "address_line", "line", "street_line", "iso", "sha", "md", "utf", "oauth", "tier", "step", "phase", "v", "layer",
+    };
+
+    private static readonly HashSet<string> BenignNumberedColumns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "address_line_1", "address_line_2", "address_line_3",
+        "sha256", "sha512", "md5", "iso_3166", "iso_639", "oauth2", "v1", "v2", "v3",
+    };
+
     public AgentKind Kind => AgentKind.SemanticCoverageCritic;
 
     public Task<IReadOnlyList<MinusFindingItem>> ExecuteAsync(
@@ -54,16 +65,31 @@ public sealed class NormalizationCriticSubAgent
         return Task.FromResult<IReadOnlyList<MinusFindingItem>>(findings);
     }
 
+    private static readonly string[] SnapshotTableMarkers =
+    {
+        "audit", "history", "snapshot", "archive", "invoice", "receipt", "order_item", "line_item", "_log", "_event",
+    };
+
+    private static readonly string[] SnapshotColumnMarkers =
+    {
+        "snapshot", "unit_price", "tax_rate", "currency",
+    };
+
     private static void DetectRepeatingGroups(SchemaTable table, List<MinusFindingItem> findings)
     {
         var stemCounts = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var col in table.Columns)
         {
+            if (BenignNumberedColumns.Contains(col.Name))
+                continue;
+
             var m = RepeatingColumnRegex.Match(col.Name);
             if (!m.Success) continue;
 
             var stem = m.Groups["stem"].Value.TrimEnd('_');
-            if (stem.Length < 2) continue;
+            if (stem.Length < 2 || BenignNumberedStems.Contains(stem))
+                continue;
+
             if (!stemCounts.TryGetValue(stem, out var list))
             {
                 list = new List<string>();
@@ -120,7 +146,12 @@ public sealed class NormalizationCriticSubAgent
                 !tableById.TryGetValue(rel.TargetTableId, out var parent))
                 continue;
 
-            var parentPrefix = Singularize(parent.Name.ToLowerInvariant()) + "_";
+            // Fatura/sipariş kalemi, denetim/snapshot tablolarında tarihsel anlık kopya kasıtlıdır; 3NF alarmı üretme.
+            var childLower = child.Name.ToLowerInvariant();
+            if (SnapshotTableMarkers.Any(m => childLower.Contains(m, StringComparison.Ordinal)))
+                continue;
+
+            var parentPrefix = IdentifierInflector.Singularize(parent.Name.ToLowerInvariant()) + "_";
             var parentColNames = parent.Columns
                 .Select(c => c.Name)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -129,6 +160,8 @@ public sealed class NormalizationCriticSubAgent
             {
                 if (col.IsPK || col.IsFK) continue;
                 var lower = col.Name.ToLowerInvariant();
+                if (SnapshotColumnMarkers.Any(m => lower.Contains(m, StringComparison.Ordinal)))
+                    continue;
                 if (!lower.StartsWith(parentPrefix, StringComparison.Ordinal)) continue;
 
                 var stripped = col.Name[parentPrefix.Length..];
@@ -146,14 +179,5 @@ public sealed class NormalizationCriticSubAgent
                     SourceSubAgent: nameof(NormalizationCriticSubAgent)));
             }
         }
-    }
-
-    private static string Singularize(string lowerName)
-    {
-        if (lowerName.EndsWith("ies", StringComparison.Ordinal) && lowerName.Length > 4)
-            return lowerName[..^3] + "y";
-        if (lowerName.EndsWith('s') && !lowerName.EndsWith("ss", StringComparison.Ordinal) && lowerName.Length > 2)
-            return lowerName[..^1];
-        return lowerName;
     }
 }

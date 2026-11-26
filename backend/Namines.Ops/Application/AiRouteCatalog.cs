@@ -41,6 +41,16 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
         }
     }
 
+    private static readonly HashSet<string> LegacyDeadGroqModels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "qwen-2.5-coder-32b",
+        "qwen/qwen3.6-27b",
+        "llama-3.3-70b-versatile",
+        "llama3-70b-8192",
+        "llama3-8b-8192",
+        "mixtral-8x7b-32768",
+    };
+
     private static List<AiToolRoute> GetDefaultRoutes() => new()
     {
         new AiToolRoute
@@ -48,7 +58,7 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
             ToolKey = "schema_generator",
             DisplayName = "Prompt'tan Şema Üretimi (Schema Generator)",
             Provider = "groq",
-            ModelName = "qwen-2.5-coder-32b",
+            ModelName = "openai/gpt-oss-120b",
             Temperature = 0.2,
             FallbackProvider = "deepseek"
         },
@@ -57,7 +67,7 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
             ToolKey = "ai_dba",
             DisplayName = "AI DBA Optimizasyon & İndeks Önericisi",
             Provider = "groq",
-            ModelName = "llama-3.3-70b-versatile",
+            ModelName = "openai/gpt-oss-20b",
             Temperature = 0.1,
             FallbackProvider = "deepseek"
         },
@@ -66,7 +76,7 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
             ToolKey = "flow_automation",
             DisplayName = "Namines Flow İş Akışı Otomasyonu",
             Provider = "groq",
-            ModelName = "llama-3.3-70b-versatile",
+            ModelName = "openai/gpt-oss-20b",
             Temperature = 0.2,
             FallbackProvider = "deepseek"
         },
@@ -75,7 +85,7 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
             ToolKey = "smart_seed",
             DisplayName = "Akıllı Sentetik Veri Tohumlayıcı (Smart Seed)",
             Provider = "groq",
-            ModelName = "qwen-2.5-coder-32b",
+            ModelName = "openai/gpt-oss-20b",
             Temperature = 0.4,
             FallbackProvider = "deepseek"
         },
@@ -84,7 +94,7 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
             ToolKey = "migration_explainer",
             DisplayName = "Değişiklik İnceleme Risk Açıklayıcısı (Impact Explainer)",
             Provider = "groq",
-            ModelName = "llama-3.3-70b-versatile",
+            ModelName = "openai/gpt-oss-20b",
             Temperature = 0.2,
             FallbackProvider = "deepseek"
         },
@@ -93,7 +103,7 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
             ToolKey = "code_schema",
             DisplayName = "Tersine Mühendislik & Koddan Şema Çıkarıcı",
             Provider = "groq",
-            ModelName = "qwen-2.5-coder-32b",
+            ModelName = "openai/gpt-oss-120b",
             Temperature = 0.1,
             FallbackProvider = "deepseek"
         }
@@ -120,6 +130,7 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
                     {
                         foreach (var route in routes)
                         {
+                            NormalizeLegacyGroqModel(route);
                             _routesCache[route.ToolKey] = route;
                         }
                     }
@@ -161,9 +172,24 @@ internal sealed class AiRouteCatalog : IAiRouteCatalog
             ToolKey = toolKey,
             DisplayName = toolKey,
             Provider = "groq",
-            ModelName = "qwen-2.5-coder-32b",
+            ModelName = "openai/gpt-oss-120b",
             Temperature = 0.2
         };
+    }
+
+    private static void NormalizeLegacyGroqModel(AiToolRoute route)
+    {
+        if (!string.Equals(route.Provider, "groq", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(route.ModelName) ||
+            !LegacyDeadGroqModels.Contains(route.ModelName.Trim()))
+        {
+            return;
+        }
+
+        route.ModelName = string.Equals(route.ToolKey, "schema_generator", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(route.ToolKey, "code_schema", StringComparison.OrdinalIgnoreCase)
+            ? "openai/gpt-oss-120b"
+            : "openai/gpt-oss-20b";
     }
 
     public async Task<IReadOnlyList<AiToolRoute>> GetAllRoutesAsync(CancellationToken ct = default)

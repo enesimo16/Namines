@@ -157,7 +157,7 @@ public sealed class AdversarialDbaSubAgent : ISubAgent<DbaAuditInput, DbaAuditOu
 
         var system =
             "You are a Principal Database Administrator auditing a relational schema for Performance, FinOps, Normalization, and Security.\n" +
-            "Return STRICT JSON array ONLY: [{\"ruleId\":\"AI-DBA-01\",\"tableName\":\"...\",\"columnName\":null,\"severity\":\"Warning\",\"category\":\"Performance\",\"message\":\"...\",\"suggestion\":\"...\"}].\n" +
+            "Return STRICT JSON object ONLY: {\"issues\":[{\"ruleId\":\"AI-DBA-01\",\"tableName\":\"...\",\"columnName\":null,\"severity\":\"Warning\",\"category\":\"Performance\",\"message\":\"...\",\"suggestion\":\"...\"}]}.\n" +
             "Emit at most 8 high-signal issues that are NOT trivial missing-PK/FK-index checks.";
 
         var user = $"Engine: {task.Engine}\nSchema (NSL 1.0):\n{nsl}";
@@ -175,14 +175,8 @@ public sealed class AdversarialDbaSubAgent : ISubAgent<DbaAuditInput, DbaAuditOu
                     FeatureKey: "dba_analyze"),
                 ct).ConfigureAwait(false);
 
-            var start = resp.Content.IndexOf('[');
-            var end = resp.Content.LastIndexOf(']');
-            if (start < 0 || end <= start)
-                return;
-
-            var json = JsonSanitizerPreprocessor.Sanitize(resp.Content[start..(end + 1)]);
-            var aiIssues = JsonSerializer.Deserialize<List<DbaIssue>>(json, SchemaJsonOptions.Default);
-            if (aiIssues is null)
+            var aiIssues = ParseAiDbaIssues(resp.Content);
+            if (aiIssues is null || aiIssues.Count == 0)
                 return;
 
             var seq = 0;
@@ -206,5 +200,22 @@ public sealed class AdversarialDbaSubAgent : ISubAgent<DbaAuditInput, DbaAuditOu
         {
             // AI DBA derin denetimi başarısız olsa dahi yerel 0-token bulgular korunur.
         }
+    }
+
+    private static List<DbaIssue>? ParseAiDbaIssues(string? raw)
+    {
+        var objJson = LlmPayloadParser.ExtractJsonObject(raw);
+        if (!string.IsNullOrWhiteSpace(objJson) && objJson.TrimStart().StartsWith('{'))
+        {
+            using var doc = JsonDocument.Parse(objJson);
+            if (doc.RootElement.TryGetProperty("issues", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                return JsonSerializer.Deserialize<List<DbaIssue>>(arr.GetRawText(), SchemaJsonOptions.Default);
+        }
+
+        var arrJson = LlmPayloadParser.ExtractJsonArray(raw);
+        if (!string.IsNullOrWhiteSpace(arrJson) && arrJson.TrimStart().StartsWith('['))
+            return JsonSerializer.Deserialize<List<DbaIssue>>(arrJson, SchemaJsonOptions.Default);
+
+        return null;
     }
 }

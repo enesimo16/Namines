@@ -18,10 +18,6 @@ namespace Namines.AI.Application;
 /// </summary>
 public sealed class SchemaContextEngine : ISchemaContextEngine
 {
-    private static readonly Regex CodeFenceRegex = new(
-        @"^```[a-zA-Z0-9_-]*\s*|\s*```$",
-        RegexOptions.Compiled | RegexOptions.Multiline);
-
     private static readonly Regex TableDeclRegex = new(
         @"^\s*table\s+(?:[a-zA-Z0-9_""`]+\.)?(?<name>[a-zA-Z0-9_""`]+)\s*\{",
         RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.IgnoreCase);
@@ -155,10 +151,31 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
             focusTables ?? Array.Empty<string>(),
             StringComparer.OrdinalIgnoreCase);
 
-        if (focusSet.Count == 0 && schema.Tables.Count <= 25)
+        if (focusSet.Count == 0)
         {
-            foreach (var t in schema.Tables)
-                focusSet.Add(t.Name);
+            if (schema.Tables.Count <= 25)
+            {
+                foreach (var t in schema.Tables)
+                    focusSet.Add(t.Name);
+            }
+            else
+            {
+                // Büyük şemalarda focusTables boş verilirse en çok bağlantılı ilk 25 çekirdek tabloyu seç.
+                var degreeById = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var rel in schema.Relations)
+                {
+                    degreeById[rel.SourceTableId] = degreeById.GetValueOrDefault(rel.SourceTableId) + 1;
+                    degreeById[rel.TargetTableId] = degreeById.GetValueOrDefault(rel.TargetTableId) + 1;
+                }
+
+                foreach (var t in schema.Tables
+                    .OrderByDescending(t => degreeById.GetValueOrDefault(t.Id))
+                    .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+                    .Take(25))
+                {
+                    focusSet.Add(t.Name);
+                }
+            }
         }
 
         var selectedTables = schema.Tables
@@ -232,7 +249,7 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
     {
         ArgumentNullException.ThrowIfNull(schema);
 
-        var tableById = schema.Tables.ToDictionary(t => t.Id, StringComparer.OrdinalIgnoreCase);
+        var tableById = ToSafeDictionary(schema.Tables, t => t.Id);
         var fksBySourceId = schema.Relations
             .GroupBy(r => r.SourceTableId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
@@ -240,9 +257,19 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
         var result = new List<TableSignatureContract>(schema.Tables.Count);
         foreach (var table in schema.Tables)
         {
-            var pk = table.Columns.FirstOrDefault(c => c.IsPK);
-            var pkName = pk?.Name ?? "id";
-            var pkType = pk is null ? "uuid" : FormatColumnType(pk);
+            var pks = table.Columns.Where(c => c.IsPK).ToList();
+            var pkName = pks.Count switch
+            {
+                0 => "id",
+                1 => pks[0].Name,
+                _ => string.Join(", ", pks.Select(c => c.Name)),
+            };
+            var pkType = pks.Count switch
+            {
+                0 => "uuid",
+                1 => FormatColumnType(pks[0]),
+                _ => string.Join(", ", pks.Select(FormatColumnType)),
+            };
 
             var uniqueCols = table.Columns
                 .Where(c => table.Uniques.Any(u => u.ColumnIds.Contains(c.Id, StringComparer.OrdinalIgnoreCase)))
@@ -293,12 +320,17 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
             return (current, notes);
         }
 
-        var cleaned = StripFences(rawNslOrJsonFragment).Trim();
+        var cleaned = LlmPayloadParser.StripCodeFences(rawNslOrJsonFragment).Trim();
 
         // JSON fallback: model NSL yerine JSON döndüyse yine veri kaybı olmadan birleştirilir.
-        if (cleaned.StartsWith('{'))
+        if (cleaned.StartsWith('{') ||
+            (!TableDeclRegex.IsMatch(cleaned) && !EnumDeclRegex.IsMatch(cleaned) && cleaned.Contains('{')))
         {
-            return MergeJsonFragment(current, cleaned, preserveExistingUuids, notes);
+            return MergeJsonFragment(
+                current,
+                LlmPayloadParser.ExtractJsonObject(cleaned),
+                preserveExistingUuids,
+                notes);
         }
 
         cleaned = NormalizeNslFragment(cleaned);
@@ -340,8 +372,13 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
             }
             catch (Exception ex2)
             {
-                notes.Add($"NSL ayrıştırma başarısız oldu: {ex2.Message}");
-                return (current, notes);
+                notes.Add($"Tam parça NSL ayrıştırması başarısız ({ex2.Message}); geçerli tablo blokları kurtarılıyor.");
+                if (!TrySalvageTableBlocks(stubNsl, safeFragment, notes, out var salvaged, out var salvagedFragment))
+                    return (current, notes);
+
+                parsed = salvaged!;
+                declaredEnums = ExtractDeclaredNames(EnumDeclRegex, salvagedFragment);
+                declaredTables = ExtractDeclaredNames(TableDeclRegex, salvagedFragment);
             }
         }
 
@@ -385,7 +422,7 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
         List<string> notes)
     {
         var mergedTables = new Dictionary<string, SchemaTable>(StringComparer.OrdinalIgnoreCase);
-        var existingByName = current.Tables.ToDictionary(t => t.Name, StringComparer.OrdinalIgnoreCase);
+        var existingByName = ToSafeDictionary(current.Tables, t => t.Name);
 
         foreach (var existing in current.Tables)
             mergedTables[existing.Name] = existing;
@@ -409,7 +446,7 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
                 ? prev.StableUuid
                 : incoming.StableUuid;
 
-            var prevColByName = prev?.Columns.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
+            var prevColByName = prev is null ? null : ToSafeDictionary(prev.Columns, c => c.Name);
             var colIdMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             var normalizedCols = new List<SchemaColumn>(incoming.Columns.Count);
@@ -542,15 +579,15 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
 
         var mergedTriggers = new Dictionary<string, SchemaTrigger>(StringComparer.OrdinalIgnoreCase);
         foreach (var trg in current.Triggers)
-            mergedTriggers[!string.IsNullOrWhiteSpace(trg.Id) ? trg.Id : trg.StableUuid] = trg;
+            mergedTriggers[ResolveTriggerKey(trg)] = trg;
         foreach (var trg in parsedFragment.Triggers)
-            mergedTriggers[!string.IsNullOrWhiteSpace(trg.Id) ? trg.Id : trg.StableUuid] = trg;
+            mergedTriggers[ResolveTriggerKey(trg)] = trg;
 
         var mergedProcedures = new Dictionary<string, SchemaStoredProcedure>(StringComparer.OrdinalIgnoreCase);
         foreach (var sp in current.StoredProcedures)
-            mergedProcedures[!string.IsNullOrWhiteSpace(sp.Name) ? $"{sp.Name}:{sp.TargetEngine}" : sp.Id] = sp;
+            mergedProcedures[ResolveProcedureKey(sp)] = sp;
         foreach (var sp in parsedFragment.StoredProcedures)
-            mergedProcedures[!string.IsNullOrWhiteSpace(sp.Name) ? $"{sp.Name}:{sp.TargetEngine}" : sp.Id] = sp;
+            mergedProcedures[ResolveProcedureKey(sp)] = sp;
 
         var merged = new DatabaseSchema
         {
@@ -579,32 +616,29 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
         return col.Type;
     }
 
-    private static string StripFences(string raw)
-        => CodeFenceRegex.Replace(raw, string.Empty).Trim();
-
     private static string NormalizeNslFragment(string text)
     {
-        var sb = new StringBuilder();
+        var lines = text.Split('\n');
+        var accepted = new List<string>(lines.Length);
         var started = false;
-        foreach (var rawLine in text.Split('\n'))
+        var depth = 0;
+
+        foreach (var rawLine in lines)
         {
             var line = rawLine.TrimEnd('\r');
             var trimmed = line.TrimStart();
 
             if (!started)
             {
-                if (trimmed.StartsWith("nsl ", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.StartsWith("project ", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.StartsWith("enum ", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.StartsWith("table ", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.StartsWith("//", StringComparison.Ordinal))
-                {
+                if (IsNslTopLevelLine(trimmed))
                     started = true;
-                }
                 else
-                {
                     continue;
-                }
+            }
+            else if (depth == 0 && !string.IsNullOrWhiteSpace(trimmed) && !IsNslTopLevelLine(trimmed))
+            {
+                // Kapalı bloğun ardından gelen açıklayıcı düz metin / markdown satırlarını atla.
+                continue;
             }
 
             // Modeller ara sıra "col: type" şeklinde iki nokta koyabiliyor; NslParser boşluklu biçim bekler.
@@ -617,10 +651,166 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
                 line = $"{colonMatch.Groups["indent"].Value}{colonMatch.Groups["col"].Value} {colonMatch.Groups["rest"].Value}";
             }
 
-            sb.AppendLine(line.TrimEnd(','));
+            var cleanLine = line.TrimEnd(',');
+            accepted.Add(cleanLine);
+            depth = UpdateBraceDepth(depth, cleanLine);
         }
 
-        return sb.Length > 0 ? sb.ToString() : text;
+        return accepted.Count > 0 ? string.Join(Environment.NewLine, accepted) : text;
+    }
+
+    private static bool IsNslTopLevelLine(string trimmed)
+        => trimmed.StartsWith("nsl ", StringComparison.OrdinalIgnoreCase) ||
+           trimmed.StartsWith("project ", StringComparison.OrdinalIgnoreCase) ||
+           trimmed.StartsWith("enum ", StringComparison.OrdinalIgnoreCase) ||
+           trimmed.StartsWith("table ", StringComparison.OrdinalIgnoreCase) ||
+           trimmed.StartsWith("//", StringComparison.Ordinal);
+
+    private static int UpdateBraceDepth(int depth, string line)
+    {
+        var inSingle = false;
+        var inDouble = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (ch == '\'' && !inDouble) { inSingle = !inSingle; continue; }
+            if (ch == '"' && !inSingle) { inDouble = !inDouble; continue; }
+            if (inSingle || inDouble) continue;
+            if (ch == '/' && i + 1 < line.Length && line[i + 1] == '/') break;
+            if (ch == '{') depth++;
+            else if (ch == '}' && depth > 0) depth--;
+        }
+        return depth;
+    }
+
+    private static bool TrySalvageTableBlocks(
+        string stubNsl,
+        string fragmentBody,
+        List<string> notes,
+        out DatabaseSchema? salvaged,
+        out string salvagedFragment)
+    {
+        salvaged = null;
+        salvagedFragment = string.Empty;
+
+        var completeBlocks = SplitCompleteBlocks(fragmentBody);
+        if (completeBlocks.Count == 0)
+        {
+            notes.Add("Kurtarılabilir eksiksiz enum/table bloğu bulunamadı.");
+            return false;
+        }
+
+        // Önce tüm eksiksiz blokları toplu dene (yarım kalmış son blok düşürülmüş durumda).
+        var joined = string.Join(Environment.NewLine + Environment.NewLine, completeBlocks);
+        try
+        {
+            salvaged = NslParser.Parse(stubNsl + Environment.NewLine + joined);
+            salvagedFragment = joined;
+            notes.Add($"Yarım/bozuk kuyruk elendi; {completeBlocks.Count} tam NSL bloğu kurtarıldı.");
+            return true;
+        }
+        catch
+        {
+            // Hatalı bloğu izole edip kalan tüm geçerli enum/table bloklarını kurtar.
+            var validBlocks = new List<string>();
+            DatabaseSchema? lastGood = null;
+            foreach (var block in completeBlocks)
+            {
+                var candidateList = new List<string>(validBlocks) { block };
+                var candidateBody = string.Join(Environment.NewLine + Environment.NewLine, candidateList);
+                try
+                {
+                    lastGood = NslParser.Parse(stubNsl + Environment.NewLine + candidateBody);
+                    validBlocks.Add(block);
+                }
+                catch (Exception blockEx)
+                {
+                    notes.Add($"Tek NSL bloğu atlandı ({blockEx.Message}).");
+                }
+            }
+
+            if (lastGood is null || validBlocks.Count == 0)
+                return false;
+
+            salvaged = lastGood;
+            salvagedFragment = string.Join(Environment.NewLine + Environment.NewLine, validBlocks);
+            notes.Add($"Blok bazlı kurtarma: {validBlocks.Count}/{completeBlocks.Count} NSL bloğu şemaya işlendi.");
+            return true;
+        }
+    }
+
+    private static List<string> SplitCompleteBlocks(string fragmentBody)
+    {
+        var blocks = new List<string>();
+        var currentBlock = new List<string>();
+        var depth = 0;
+        var inBlock = false;
+
+        foreach (var raw in fragmentBody.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            var trimmed = line.TrimStart();
+
+            if (!inBlock)
+            {
+                if (trimmed.StartsWith("enum ", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.StartsWith("table ", StringComparison.OrdinalIgnoreCase))
+                {
+                    inBlock = true;
+                    currentBlock.Clear();
+                    currentBlock.Add(line);
+                    depth = UpdateBraceDepth(0, line);
+                    if (depth == 0 && line.Contains('}'))
+                    {
+                        blocks.Add(string.Join(Environment.NewLine, currentBlock));
+                        inBlock = false;
+                    }
+                }
+                continue;
+            }
+
+            currentBlock.Add(line);
+            depth = UpdateBraceDepth(depth, line);
+            if (depth == 0)
+            {
+                blocks.Add(string.Join(Environment.NewLine, currentBlock));
+                currentBlock.Clear();
+                inBlock = false;
+            }
+        }
+
+        return blocks;
+    }
+
+    private static Dictionary<string, T> ToSafeDictionary<T>(
+        IEnumerable<T> items,
+        Func<T, string?> keySelector)
+    {
+        var dict = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            var key = keySelector(item);
+            if (!string.IsNullOrWhiteSpace(key))
+                dict[key] = item;
+        }
+        return dict;
+    }
+
+    private static string ResolveTriggerKey(SchemaTrigger trg)
+    {
+        if (!string.IsNullOrWhiteSpace(trg.Id)) return trg.Id;
+        if (!string.IsNullOrWhiteSpace(trg.StableUuid)) return trg.StableUuid;
+        if (!string.IsNullOrWhiteSpace(trg.TableId))
+            return $"{trg.TableId}:{trg.Timing}:{trg.Event}:{trg.TargetEngine}";
+        return Guid.NewGuid().ToString("N");
+    }
+
+    private static string ResolveProcedureKey(SchemaStoredProcedure sp)
+    {
+        if (!string.IsNullOrWhiteSpace(sp.Name)) return $"{sp.Name}:{sp.TargetEngine}";
+        if (!string.IsNullOrWhiteSpace(sp.Id)) return sp.Id;
+        if (!string.IsNullOrWhiteSpace(sp.StableUuid)) return sp.StableUuid;
+        return Guid.NewGuid().ToString("N");
     }
 
     private static string StripHeaderStatements(string nsl)

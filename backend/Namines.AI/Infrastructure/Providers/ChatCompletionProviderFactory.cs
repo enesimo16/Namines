@@ -13,8 +13,14 @@ public static class ChatCompletionProviderFactory
     public static IChatCompletionProvider Create(
         IConfiguration configuration,
         ILogger? logger = null)
+        => CreateForName(configuration["Ai:Provider"], configuration, logger);
+
+    public static IChatCompletionProvider CreateForName(
+        string? providerName,
+        IConfiguration configuration,
+        ILogger? logger = null)
     {
-        var configured = configuration["Ai:Provider"]?.Trim();
+        var configured = providerName?.Trim();
 
         if (string.IsNullOrWhiteSpace(configured))
             return new GroqChatCompletionProvider(configuration);
@@ -32,7 +38,7 @@ public static class ChatCompletionProviderFactory
 
             default:
                 logger?.LogWarning(
-                    "Unknown Ai:Provider value '{Configured}'; falling back to groq.",
+                    "Unknown provider value '{Configured}'; falling back to groq.",
                     configured);
                 return new GroqChatCompletionProvider(configuration);
         }

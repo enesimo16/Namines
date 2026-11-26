@@ -172,10 +172,17 @@ public static class NslWriter
         // yazmak, bir tablonun "status" adlı bir tipe mi yoksa aynı adlı bir
         // enum'a mı baktığını belirsiz bırakırdı; sarmalayıcı bunu tekil kılıyor.
         if (!string.IsNullOrWhiteSpace(column.EnumRef))
-            return $"enum({Identifier(column.EnumRef)})";
+        {
+            var enumText = $"enum({Identifier(column.EnumRef)})";
+            return column.IsArray ? enumText + "[]" : enumText;
+        }
 
         var type = (column.Type ?? "text").Trim().ToLowerInvariant();
-        var text = column.Length is > 0 ? $"{type}({column.Length})" : type;
+        var text = column.Length is > 0 && column.Scale is >= 0
+            ? $"{type}({column.Length},{column.Scale})"
+            : column.Length is > 0
+                ? $"{type}({column.Length})"
+                : type;
 
         return column.IsArray ? text + "[]" : text;
     }

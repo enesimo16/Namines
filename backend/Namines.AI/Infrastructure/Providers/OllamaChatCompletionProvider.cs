@@ -56,11 +56,20 @@ public sealed class OllamaChatCompletionProvider : IChatCompletionProvider
 {
     private readonly string? _apiKey;
     private readonly Uri _baseAddress;
+    private readonly bool _explicitlyConfigured;
 
     public OllamaChatCompletionProvider(IConfiguration configuration)
     {
         var configuredUrl = configuration["Ollama:BaseUrl"]?.Trim();
-        _baseAddress = Uri.TryCreate(configuredUrl, UriKind.Absolute, out var uri)
+        _explicitlyConfigured =
+            string.Equals(configuration["Ollama:Enabled"]?.Trim(), "true", StringComparison.OrdinalIgnoreCase) ||
+            !string.IsNullOrWhiteSpace(configuredUrl);
+
+        var normalizedUrl = string.IsNullOrWhiteSpace(configuredUrl)
+            ? "http://localhost:11434/v1/"
+            : (configuredUrl.EndsWith('/') ? configuredUrl : configuredUrl + "/");
+
+        _baseAddress = Uri.TryCreate(normalizedUrl, UriKind.Absolute, out var uri)
             ? uri
             : new Uri("http://localhost:11434/v1/");
 
@@ -74,7 +83,7 @@ public sealed class OllamaChatCompletionProvider : IChatCompletionProvider
     public string Name => "ollama";
     public string DisplayName => "Ollama (Local)";
     public Uri BaseAddress => _baseAddress;
-    public bool IsConfigured => true;
+    public bool IsConfigured => _explicitlyConfigured;
     public IModelCatalog Models { get; }
 
     public void Authenticate(HttpRequestMessage request)

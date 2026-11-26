@@ -130,3 +130,20 @@ Eski AI kota sınırları sıfırdan yeniden kurgulandı:
 - `Namines.AI.Application` katmanı **hiçbir** `Namines.*.Infrastructure` sınıfına bağımlı değildir; yalnızca `ILlmCompletionEngine` ve `Namines.Core.Interfaces` üzerinden çalışır (`Phase14_2D1ModuleArchitectureTests` ile IL seviyesinde doğrulanır).
 - Sağlayıcı URL'leri (`Groq`, `DeepSeek`, `Ollama`) yalnızca `Namines.AI.Infrastructure.Providers` altında yaşar ve çalışma zamanında `ProviderHint` ile dinamik olarak değiştirilebilir.
 - Birincil orkestrasyon API uçları (`POST /api/schema/generate`, `POST /api/schema/revise`, `SchemaController`) mevcut HTTP ve SSE olay akışı (`step`, `result`, `error`) sözleşmelerini bozmadan `IMasterOrchestrator` ve `UnifiedAiService` ile bütünleştirilmiştir.
+
+---
+
+## 7. v2.5 Güncellemeleri (16 Uzman Alt-Ajan, NSL 1.1 Sadakati & Çoklu Sağlayıcı Dayanıklılığı)
+
+1. **16 Uzman Alt-Ajanlık Sürü:**
+   - `[+]` Yapıcılar arasına `RelationWeaverSubAgent` (0-token yetim FK örücü), `AuditAndTemporalWeaverSubAgent` (motor-duyarlı soft-delete kısmi indeks & zaman damgası hizalama) ve `ProgrammabilityArchitectSubAgent` (PL/pgSQL, T-SQL, MySQL, Oracle PL/SQL Trigger & Stored Procedure sentezi) eklendi.
+   - `[-]` Eleştirmenler arasına `SemanticAndPortabilityCriticSubAgent`, `NormalizationCriticSubAgent`, `MultiTenancyAndRlsCriticSubAgent` (geçişli FK soy ağacı + PostgreSQL RLS denetimi), `IndexAndConstraintCriticSubAgent` ve `TriggerAndProcedureCriticSubAgent` eklendi ve `NegativeOrchestrator` içinde `Task.WhenAll` ile eşzamanlı koşturuldu.
+2. **NSL 1.1 Gidiş-Dönüş Sadakati (`NslParser` & `NslWriter`):**
+   - `DECIMAL(P,S)` ölçek (`Scale`) koruma, satır içi `unique` sütun tokenı desteği, parantezsiz `default 'değer'`, tek tırnak içinde `//` veya `)` koruması, `default(...)` sonrası `not null`/`pk` niteliklerinin korunması ve `enum(x)[]` dizi desteği eklendi.
+   - `SchemaContextEngine` içine `TrySalvageTableBlocks` blok kurtarma ayrıştırıcısı eklendi: bir LLM dalgasında kesilme (`finish_reason == "length"`) veya tek tablo sözdizimi hatası olduğunda geçerli tablolar korunur, yalnız eksik/kesilmiş kısım tamamlanır.
+3. **Dayanıklı Çoklu Sağlayıcı & Dinamik Yönlendirme (`OpenAiCompatibleLlmEngine`):**
+   - `IAiToolRouter` (`Admin -> AI Routing`) canlı olarak motora bağlandı; geçici `5xx`/ağ hataları için jitter'lı yeniden deneme ve otomatik **sağlayıcı failover** (`FallbackProvider` -> sıradaki yapılandırılmış sağlayıcı) eklendi.
+   - Görsel (`ImageBytes`) istekleri doğrudan çok-modlu Vision modeline, plan/özet işleri `Standard` katmana, şema inşası/onarımı `Pro` katmana yönlendirildi; kesilmiş yanıtların (`AiOutputTruncatedException`) tokenları da yakalanıp faturalandırılır.
+4. **Durağanlık Algılamalı & Programlanabilirlik Yönlendirmeli Onarım Döngüsü:**
+   - `PROG-*` bulguları artık `SurgicalMutationSubAgent` yerine doğrudan `ProgrammabilityArchitectSubAgent`'a yönlendiriliyor; bulgu sayısı azalmadığında döngü boşa token yakmadan duruyor (`stagnation exit`).
+

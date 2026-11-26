@@ -17,12 +17,7 @@ public sealed class MultiTenancyAndRlsCriticSubAgent
 {
     private static readonly string[] TenantRootTableNames =
     {
-        "tenants", "organizations", "workspaces", "companies", "accounts",
-    };
-
-    private static readonly string[] TenantFkColumns =
-    {
-        "tenant_id", "organization_id", "workspace_id", "company_id",
+        "tenants", "organizations", "workspaces", "companies",
     };
 
     private static readonly string[] GlobalSystemTables =
@@ -41,12 +36,13 @@ public sealed class MultiTenancyAndRlsCriticSubAgent
         ArgumentNullException.ThrowIfNull(workspace);
 
         var schema = workspace.CurrentSchema;
+        var engine = workspace.TaskInput.Engine;
         var findings = new List<MinusFindingItem>();
         if (schema.Tables.Count < 2)
             return Task.FromResult<IReadOnlyList<MinusFindingItem>>(findings);
 
         var tenantColMatches = schema.Tables
-            .Select(t => new { Table = t, TenantCol = FindTenantColumn(t) })
+            .Select(t => new { Table = t, TenantCol = SchemaRulePredicates.FindTenantColumn(t) })
             .ToList();
 
         var hasTenantRoot = schema.Tables.Any(t =>
@@ -60,10 +56,29 @@ public sealed class MultiTenancyAndRlsCriticSubAgent
         if (!hasTenantRoot && scopedCount < 2 && !promptMentionsMultiTenant)
             return Task.FromResult<IReadOnlyList<MinusFindingItem>>(findings);
 
-        var tenantScopedIds = tenantColMatches
-            .Where(x => x.TenantCol is not null || TenantRootTableNames.Contains(x.Table.Name, StringComparer.OrdinalIgnoreCase))
-            .Select(x => x.Table.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Geçişli (transitive) BFS: Doğrudan tenant kolonu taşıyan veya kök kiracı tablolarından
+        // başlayarak child->parent FK yönünde tüm erişilebilir çocuk tabloları işaretle.
+        var reachableScopedIds = new HashSet<string>(
+            tenantColMatches
+                .Where(x => x.TenantCol is not null || TenantRootTableNames.Contains(x.Table.Name, StringComparer.OrdinalIgnoreCase))
+                .Select(x => x.Table.Id),
+            StringComparer.OrdinalIgnoreCase);
+
+        var childrenByParentId = schema.Relations
+            .GroupBy(r => r.TargetTableId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Select(r => r.SourceTableId).ToList(), StringComparer.OrdinalIgnoreCase);
+
+        var queue = new Queue<string>(reachableScopedIds);
+        while (queue.Count > 0)
+        {
+            var parentId = queue.Dequeue();
+            if (!childrenByParentId.TryGetValue(parentId, out var children)) continue;
+            foreach (var childId in children)
+            {
+                if (reachableScopedIds.Add(childId))
+                    queue.Enqueue(childId);
+            }
+        }
 
         foreach (var entry in tenantColMatches)
         {
@@ -76,11 +91,7 @@ public sealed class MultiTenancyAndRlsCriticSubAgent
 
             if (entry.TenantCol is not null)
             {
-                var hasTenantLeadingIndex = table.Indexes.Any(ix =>
-                    ix.Columns.Count > 0 &&
-                    string.Equals(ix.Columns[0].ColumnId, entry.TenantCol.Id, StringComparison.OrdinalIgnoreCase));
-
-                if (!hasTenantLeadingIndex)
+                if (!SchemaRulePredicates.HasLeadingIndex(table, entry.TenantCol.Id))
                 {
                     findings.Add(new MinusFindingItem(
                         Id: $"mt-idx-{table.Name}",
@@ -93,15 +104,26 @@ public sealed class MultiTenancyAndRlsCriticSubAgent
                         SourceSubAgent: nameof(MultiTenancyAndRlsCriticSubAgent),
                         IsDeterministicAutoFixable: true));
                 }
+
+                if (engine == Namines.Core.Enums.DatabaseType.PostgreSQL &&
+                    (!table.EnableRls || table.RlsPolicies.Count == 0))
+                {
+                    findings.Add(new MinusFindingItem(
+                        Id: $"mt-rls-{table.Name}",
+                        Code: "MT-RLS-MISSING",
+                        Severity: MinusSeverity.Structural,
+                        TableName: table.Name,
+                        ColumnName: entry.TenantCol.Name,
+                        ProblemDescription: $"PostgreSQL çok kiracılı '{table.Name}' tablosunda EnableRls veya kiracı izolasyon politikası eksik.",
+                        ActionableDirective: $"{table.Name} üzerinde EnableRls=true ve {entry.TenantCol.Name} izolasyon RLS politikası tanımla.",
+                        SourceSubAgent: nameof(MultiTenancyAndRlsCriticSubAgent),
+                        IsDeterministicAutoFixable: true));
+                }
+
                 continue;
             }
 
-            // Doğrudan tenant_id yoksa FK üzerinden kiracı kapsamlı bir tabloya bağlı mı?
-            var hasScopedParent = schema.Relations.Any(r =>
-                string.Equals(r.SourceTableId, table.Id, StringComparison.OrdinalIgnoreCase) &&
-                tenantScopedIds.Contains(r.TargetTableId));
-
-            if (!hasScopedParent)
+            if (!reachableScopedIds.Contains(table.Id))
             {
                 findings.Add(new MinusFindingItem(
                     Id: $"mt-gap-{table.Name}",
@@ -109,7 +131,7 @@ public sealed class MultiTenancyAndRlsCriticSubAgent
                     Severity: MinusSeverity.Structural,
                     TableName: table.Name,
                     ColumnName: null,
-                    ProblemDescription: $"Çok kiracılı şemada '{table.Name}' tablosunda kiracı izolasyonu (tenant_id / scoped parent FK) yok.",
+                    ProblemDescription: $"Çok kiracılı şemada '{table.Name}' tablosunda kiracı izolasyonu (tenant_id / geçişli parent FK) yok.",
                     ActionableDirective: $"{table.Name} tablosuna tenant_id FK kolonu ekle veya kiracı kapsamlı bir üst tabloya bağla.",
                     SourceSubAgent: nameof(MultiTenancyAndRlsCriticSubAgent)));
             }
@@ -126,8 +148,4 @@ public sealed class MultiTenancyAndRlsCriticSubAgent
 
         return Task.FromResult<IReadOnlyList<MinusFindingItem>>(findings);
     }
-
-    private static SchemaColumn? FindTenantColumn(SchemaTable table)
-        => table.Columns.FirstOrDefault(c =>
-            TenantFkColumns.Contains(c.Name, StringComparer.OrdinalIgnoreCase));
 }

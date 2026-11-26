@@ -31,10 +31,13 @@ public sealed class GroqSpeechTranscriber : ISpeechTranscriber
     {
         using var content = new MultipartFormDataContent();
         var audioContent = new StreamContent(audio);
-        audioContent.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        audioContent.Headers.ContentType = MediaTypeHeaderValue.TryParse(contentType, out var parsedMediaType)
+            ? parsedMediaType
+            : new MediaTypeHeaderValue("audio/webm");
         content.Add(audioContent, "file", fileName);
         content.Add(new StringContent(Model), "model");
-        content.Add(new StringContent(language), "language");
+        if (!string.IsNullOrWhiteSpace(language))
+            content.Add(new StringContent(language), "language");
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "audio/transcriptions") { Content = content };
         _provider.Authenticate(request); // anahtar yoksa AiNotConfiguredException

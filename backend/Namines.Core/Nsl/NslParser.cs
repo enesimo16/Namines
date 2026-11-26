@@ -74,23 +74,56 @@ public static class NslParser
 
             if (line.StartsWith("enum ", StringComparison.Ordinal))
             {
-                var enumName = Unquote(line[5..].Replace("{", string.Empty).Trim());
-                currentEnum = new SchemaEnum
+                if (current is not null)
+                    throw new NslParseException(lineNumber, $"Table '{current.Name}' was never closed with '}}'.");
+                if (currentEnum is not null)
+                    throw new NslParseException(lineNumber, $"Enum '{currentEnum.Name}' was never closed before another enum.");
+
+                var openBrace = line.IndexOf('{');
+                var closeBrace = line.LastIndexOf('}');
+                var rawEnumHeader = openBrace >= 0 ? line[5..openBrace] : line[5..];
+                var enumName = Unquote(rawEnumHeader.Trim());
+                var parsedEnum = new SchemaEnum
                 {
                     Id = Guid.NewGuid().ToString(),
                     Name = enumName,
                     StableUuid = SchemaIdentity.ForTable("enum:" + enumName),
                 };
-                schema.Enums.Add(currentEnum);
+                schema.Enums.Add(parsedEnum);
+
+                // Tek satırlık enum (`enum status_kind { pending paid }`) bloğu hemen kapatır;
+                // aksi halde sonraki tablo bildirimleri enum değeri olarak yutulurdu.
+                if (openBrace >= 0 && closeBrace > openBrace)
+                {
+                    var inlineBody = line[(openBrace + 1)..closeBrace];
+                    foreach (var val in SplitEnumValues(inlineBody))
+                        parsedEnum.Values.Add(Unquote(val));
+                    currentEnum = null;
+                }
+                else
+                {
+                    currentEnum = parsedEnum;
+                }
                 continue;
             }
 
             if (currentEnum is not null)
             {
-                // Enum bloğu içindeki her satır bir değerdir. Ayrıştırıcının
-                // burada kolon kuralları uygulaması, "paid" gibi bir değeri
-                // "tipi olmayan kolon" diye reddetmesine yol açardı.
-                currentEnum.Values.Add(Unquote(line.TrimEnd(',')));
+                if (line.StartsWith("table ", StringComparison.Ordinal))
+                    throw new NslParseException(lineNumber, $"Enum '{currentEnum.Name}' was not closed before table declaration.");
+
+                if (line.EndsWith("}", StringComparison.Ordinal))
+                {
+                    var beforeBrace = line[..^1].Trim();
+                    foreach (var val in SplitEnumValues(beforeBrace))
+                        currentEnum.Values.Add(Unquote(val));
+                    currentEnum = null;
+                    continue;
+                }
+
+                // Enum bloğu içindeki her satır bir değerdir (virgül/boşluk ayrımını da temizle).
+                foreach (var val in SplitEnumValues(line))
+                    currentEnum.Values.Add(Unquote(val));
                 continue;
             }
 
@@ -211,25 +244,31 @@ public static class NslParser
         }
 
         // Buraya düşen her satır bir kolon bildirimi olmalı.
-        table.Columns.Add(ParseColumn(table.Name, line, lineNumber));
+        ParseColumnIntoTable(schema, table, line, lineNumber, pendingRelations);
     }
 
-    private static SchemaColumn ParseColumn(string tableName, string line, int lineNumber)
+    private static void ParseColumnIntoTable(
+        DatabaseSchema schema,
+        SchemaTable table,
+        string line,
+        int lineNumber,
+        List<(SchemaTable, string, string, string, string, string)> pendingRelations)
     {
         var uuid = line.Contains("@uuid(", StringComparison.Ordinal) ? ReadQuoted(line, lineNumber, "@uuid(") : null;
         var defaultValue = ReadDefault(line);
 
-        // Nitelikler çıkarıldıktan sonra geriye "ad tip" kalmalı.
-        var head = line;
-        // Yeni bir nitelik eklenip BURAYA yazılmazsa, içeriği "ad tip" olarak
-        // okunmaya çalışılır ve kolon bildirimi anlaşılmaz bir hatayla düşer.
-        foreach (var marker in new[] { "@uuid(", "default(", "generated(", "collate(" })
-        {
-            var index = head.IndexOf(marker, StringComparison.Ordinal);
-            if (index >= 0) head = head[..index];
-        }
+        // Nitelik gövdelerini yalnızca kendi dengeli parantezi kadar kes — aksi hâlde
+        // `default('x') not null` gibi sıralamalarda sondaki `not null` sessizce düşerdi.
+        var stripped = StripAttributeSpans(line, "@uuid(", "default(", "generated(", "collate(");
 
-        var parts = head.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // Eğer kullanıcı `default 'active'` şeklinde parantezsiz varsayılan yazdıysa yakala.
+        if (defaultValue is null)
+            defaultValue = ReadBareDefault(stripped, out stripped);
+
+        // Satır içi FK (`fk -> users(id)` / `fk -> users.id` / `references users(id)`) bildirimi varsa ayır.
+        var inlineFk = ExtractInlineForeignKey(stripped, lineNumber, out stripped);
+
+        var parts = stripped.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2)
             throw new NslParseException(lineNumber, $"Could not read a column declaration from '{line}'.");
 
@@ -244,6 +283,10 @@ public static class NslParser
         var name = Unquote(parts[0]);
 
         var typeToken = parts[1];
+        // Önce dizi sonekini ayır (`enum(order_status)[]` da dahil).
+        var isArray = typeToken.EndsWith("[]", StringComparison.Ordinal);
+        if (isArray) typeToken = typeToken[..^2];
+
         string? enumRef = null;
         if (typeToken.StartsWith("enum(", StringComparison.OrdinalIgnoreCase))
         {
@@ -254,57 +297,89 @@ public static class NslParser
             enumRef = Unquote(typeToken[5..close]);
             typeToken = "text";
         }
+        else
+        {
+            // Model `enum(x)` yerine doğrudan tanımlı enum adını yazdıysa yine bağla.
+            var unquotedType = Unquote(typeToken);
+            if (schema.Enums.Any(e => string.Equals(e.Name, unquotedType, StringComparison.OrdinalIgnoreCase)))
+            {
+                enumRef = schema.Enums.First(e => string.Equals(e.Name, unquotedType, StringComparison.OrdinalIgnoreCase)).Name;
+                typeToken = "text";
+            }
+        }
 
-        // Dizi eki tip çözümlemesinden ÖNCE ayrılıyor: "text[]" tipini olduğu gibi
-        // aramak, hiçbir motorda karşılığı olmayan bir tip adı üretirdi.
-        var isArray = typeToken.EndsWith("[]", StringComparison.Ordinal);
-        if (isArray) typeToken = typeToken[..^2];
-
-        var (type, length) = ParseType(typeToken);
-
-        var isPk = ContainsKeyword(head, "pk");
+        var (type, length, scale) = ParseType(typeToken);
+        var isPk = ContainsKeyword(stripped, "pk");
+        var isInlineUnique = ContainsKeyword(stripped, "unique");
 
         // "no identity" ÖNCE aranıyor: "identity" araması ona da eşleşir ve sıra
-        // ters olsaydı "no identity" sessizce "identity" olarak okunurdu — yani
-        // kullanıcının "bu anahtarı ben atıyorum" demesi tam tersine çevrilirdi.
-        bool? identity = ContainsKeyword(head, "no identity") ? false
-            : ContainsKeyword(head, "identity") ? true
+        // ters olsaydı "no identity" sessizce "identity" olarak okunurdu.
+        bool? identity = ContainsKeyword(stripped, "no identity") ? false
+            : ContainsKeyword(stripped, "identity") ? true
             : null;
 
-        return new SchemaColumn
+        var colId = Guid.NewGuid().ToString();
+        table.Columns.Add(new SchemaColumn
         {
-            Id = Guid.NewGuid().ToString(),
+            Id = colId,
             Name = name,
             Type = type,
             Length = length,
+            Scale = scale,
             IsPK = isPk,
+            IsFK = inlineFk is not null,
             // Yazıcı PK için "not null" yazmıyor (gereksiz gürültü); okuyucu da
             // PK'yı her zaman NOT NULL saymalı, yoksa round-trip bozulur.
-            IsNullable = !isPk && !ContainsKeyword(head, "not null"),
+            IsNullable = !isPk && !ContainsKeyword(stripped, "not null"),
             DefaultValue = defaultValue,
             Identity = identity,
             EnumRef = enumRef,
             IsArray = isArray,
             Generated = ReadParenthesised(line, "generated"),
             Collation = ReadParenthesised(line, "collate"),
-            StableUuid = uuid ?? SchemaIdentity.ForColumn(tableName, name),
-        };
+            StableUuid = uuid ?? SchemaIdentity.ForColumn(table.Name, name),
+        });
+
+        if (inlineFk is var (targetTable, targetColumn, onDelete, onUpdate))
+        {
+            pendingRelations.Add((table, name, targetTable, targetColumn, onDelete, onUpdate));
+        }
+
+        if (isInlineUnique && !isPk &&
+            !table.Uniques.Any(u => u.ColumnIds.Count == 1 && u.ColumnIds[0] == colId))
+        {
+            table.Uniques.Add(new SchemaUnique
+            {
+                Id = Guid.NewGuid().ToString(),
+                Name = $"uq_{table.Name}_{name}",
+                ColumnIds = new List<string> { colId },
+            });
+        }
     }
 
-    private static (string Type, int? Length) ParseType(string token)
+    private static (string Type, int? Length, int? Scale) ParseType(string token)
     {
         var open = token.IndexOf('(');
-        if (open < 0) return (token.ToUpperInvariant(), null);
+        if (open < 0) return (token.ToUpperInvariant(), null, null);
 
         var close = token.IndexOf(')', open);
-        if (close < 0) return (token[..open].ToUpperInvariant(), null);
+        if (close < 0) return (token[..open].ToUpperInvariant(), null, null);
 
+        var typeName = token[..open].ToUpperInvariant();
         var inner = token[(open + 1)..close];
-        return int.TryParse(inner, NumberStyles.Integer, CultureInfo.InvariantCulture, out var length)
-            ? (token[..open].ToUpperInvariant(), length)
-            // decimal(19,4) gibi bileşik hassasiyet tek bir int'e sığmıyor; uzunluk
-            // olarak saklamak 19'u uzunluk sanmak olurdu, o yüzden null bırakılıyor.
-            : (token[..open].ToUpperInvariant(), null);
+        var comma = inner.IndexOf(',');
+        if (comma >= 0)
+        {
+            var leftOk = int.TryParse(inner[..comma].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var p);
+            var rightOk = int.TryParse(inner[(comma + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var s);
+            return leftOk && rightOk && p > 0 && s >= 0
+                ? (typeName, p, s)
+                : (typeName, null, null);
+        }
+
+        return int.TryParse(inner.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var length)
+            ? (typeName, length, null)
+            : (typeName, null, null);
     }
 
     private static (SchemaTable, string, string, string, string, string) ParseForeignKey(
@@ -317,16 +392,109 @@ public static class NslParser
             ?? throw new NslParseException(lineNumber, "A foreign key needs a source column.");
 
         var target = line[(arrow + 2)..].Trim();
-        var open = target.IndexOf('(');
-        var close = target.IndexOf(')');
-        if (open < 0 || close < open)
-            throw new NslParseException(lineNumber, "A foreign key target must look like table(column).");
-
-        var targetTable = Unquote(target[..open].Trim());
-        var targetColumn = Unquote(target[(open + 1)..close].Trim());
+        var (targetTable, targetColumn) = ParseFkTarget(target, lineNumber);
 
         return (table, sourceColumn, targetTable, targetColumn,
             ReadAction(line, "on delete"), ReadAction(line, "on update"));
+    }
+
+    private static (string Table, string Column) ParseFkTarget(string targetText, int lineNumber)
+    {
+        var open = targetText.IndexOf('(');
+        var close = targetText.IndexOf(')');
+        if (open >= 0 && close > open)
+        {
+            return (
+                Unquote(targetText[..open].Trim()),
+                Unquote(targetText[(open + 1)..close].Trim()));
+        }
+
+        // LLM'ler zaman zaman `orders.id` noktalı sözdizimi üretebilir.
+        var spaceIdx = targetText.IndexOf(' ');
+        var head = (spaceIdx >= 0 ? targetText[..spaceIdx] : targetText).Trim();
+        var dot = head.IndexOf('.');
+        if (dot > 0 && dot < head.Length - 1)
+        {
+            return (Unquote(head[..dot].Trim()), Unquote(head[(dot + 1)..].Trim()));
+        }
+
+        throw new NslParseException(lineNumber, "A foreign key target must look like table(column) or table.column.");
+    }
+
+    private static (string TargetTable, string TargetColumn, string OnDelete, string OnUpdate)? ExtractInlineForeignKey(
+        string stripped,
+        int lineNumber,
+        out string remainder)
+    {
+        remainder = stripped;
+        var fkIdx = IndexOfWordOutsideQuotes(stripped, "fk");
+        var refIdx = IndexOfWordOutsideQuotes(stripped, "references");
+
+        int clauseStart;
+        string targetPart;
+        if (fkIdx >= 0)
+        {
+            var arrow = stripped.IndexOf("->", fkIdx + 2, StringComparison.Ordinal);
+            if (arrow < 0)
+                return null;
+
+            clauseStart = fkIdx;
+            targetPart = stripped[(arrow + 2)..].Trim();
+        }
+        else if (refIdx >= 0)
+        {
+            clauseStart = refIdx;
+            targetPart = stripped[(refIdx + "references".Length)..].Trim();
+        }
+        else
+        {
+            return null;
+        }
+
+        var (targetTable, targetColumn) = ParseFkTarget(targetPart, lineNumber);
+        remainder = stripped[..clauseStart].TrimEnd();
+        return (targetTable, targetColumn, ReadAction(targetPart, "on delete"), ReadAction(targetPart, "on update"));
+    }
+
+    private static IEnumerable<string> SplitEnumValues(string text)
+    {
+        var list = new List<string>();
+        var sb = new StringBuilder();
+        char? quote = null;
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '\\' && quote is not null && i + 1 < text.Length)
+            {
+                sb.Append(c).Append(text[++i]);
+                continue;
+            }
+
+            if (c is '"' or '\'' && (quote is null || quote == c))
+            {
+                quote = quote is null ? c : null;
+                sb.Append(c);
+                continue;
+            }
+
+            if (quote is null && (char.IsWhiteSpace(c) || c == ','))
+            {
+                if (sb.Length > 0)
+                {
+                    list.Add(sb.ToString());
+                    sb.Clear();
+                }
+                continue;
+            }
+
+            sb.Append(c);
+        }
+
+        if (sb.Length > 0)
+            list.Add(sb.ToString());
+
+        return list;
     }
 
     private static void ResolveRelations(
@@ -375,14 +543,113 @@ public static class NslParser
     /// </summary>
     internal static string StripComment(string line)
     {
-        var inQuotes = false;
+        char? quote = null;
         for (var i = 0; i < line.Length - 1; i++)
         {
-            if (line[i] == '\\') { i++; continue; }
-            if (line[i] == '"') inQuotes = !inQuotes;
-            else if (!inQuotes && line[i] == '/' && line[i + 1] == '/') return line[..i];
+            if (line[i] == '\\' && quote is not null) { i++; continue; }
+            if (line[i] is '"' or '\'' && (quote is null || quote == line[i]))
+                quote = quote is null ? line[i] : null;
+            else if (quote is null && line[i] == '/' && line[i + 1] == '/')
+                return line[..i];
         }
         return line;
+    }
+
+    private static string StripAttributeSpans(string line, params string[] markers)
+    {
+        var sb = new StringBuilder(line.Length);
+        var i = 0;
+        while (i < line.Length)
+        {
+            var matched = false;
+            foreach (var marker in markers)
+            {
+                if (!line.AsSpan(i).StartsWith(marker, StringComparison.OrdinalIgnoreCase)) continue;
+                var openIdx = i + marker.Length - 1;
+                var endIdx = FindClosingParen(line, openIdx);
+                i = endIdx >= 0 ? endIdx + 1 : line.Length;
+                sb.Append(' ');
+                matched = true;
+                break;
+            }
+            if (!matched)
+            {
+                sb.Append(line[i]);
+                i++;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static int FindClosingParen(string line, int openIndex)
+    {
+        var depth = 0;
+        char? quote = null;
+        for (var i = openIndex; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (ch == '\\' && quote is not null && i + 1 < line.Length) { i++; continue; }
+            if (ch is '"' or '\'' && (quote is null || quote == ch))
+            {
+                quote = quote is null ? ch : null;
+                continue;
+            }
+            if (quote is not null) continue;
+            if (ch == '(') depth++;
+            else if (ch == ')' && --depth == 0) return i;
+        }
+        return -1;
+    }
+
+    private static string? ReadBareDefault(string line, out string strippedLine)
+    {
+        strippedLine = line;
+        var idx = IndexOfWordOutsideQuotes(line, "default");
+        if (idx < 0) return null;
+
+        var afterIdx = idx + "default".Length;
+        while (afterIdx < line.Length && char.IsWhiteSpace(line[afterIdx])) afterIdx++;
+        if (afterIdx >= line.Length) return null;
+
+        // Parantezli biçim `default(...)` zaten ReadDefault'ta işlendi.
+        if (line[afterIdx] == '(') return null;
+
+        int endIdx;
+        if (line[afterIdx] is '\'' or '"')
+        {
+            var q = line[afterIdx];
+            endIdx = afterIdx + 1;
+            while (endIdx < line.Length)
+            {
+                if (line[endIdx] == '\\' && endIdx + 1 < line.Length) { endIdx += 2; continue; }
+                if (line[endIdx] == q) { endIdx++; break; }
+                endIdx++;
+            }
+        }
+        else
+        {
+            endIdx = afterIdx;
+            while (endIdx < line.Length && !char.IsWhiteSpace(line[endIdx])) endIdx++;
+        }
+
+        var val = line[afterIdx..endIdx].Trim();
+        strippedLine = string.Concat(line[..idx], " ", line[endIdx..]);
+        return val;
+    }
+
+    private static int IndexOfWordOutsideQuotes(string text, string word)
+    {
+        var stripped = RemoveQuoted(text);
+        var idx = stripped.IndexOf(word, StringComparison.OrdinalIgnoreCase);
+        while (idx >= 0)
+        {
+            var before = idx == 0 || !char.IsLetterOrDigit(stripped[idx - 1]) && stripped[idx - 1] != '_';
+            var afterIdx = idx + word.Length;
+            var after = afterIdx >= stripped.Length || (!char.IsLetterOrDigit(stripped[afterIdx]) && stripped[afterIdx] != '_');
+            if (before && after) return idx;
+            idx = stripped.IndexOf(word, idx + 1, StringComparison.OrdinalIgnoreCase);
+        }
+        return -1;
     }
 
     private static SchemaColumn FindColumn(SchemaTable table, string name, int lineNumber) =>
@@ -436,15 +703,9 @@ public static class NslParser
         var marker = line.IndexOf(keyword + "(", StringComparison.OrdinalIgnoreCase);
         if (marker < 0) return null;
 
-        var rest = line[(marker + keyword.Length + 1)..];
-        // İç içe parantezleri say: default(now()) 'now(' değil 'now()' olmalı.
-        var depth = 1;
-        for (var i = 0; i < rest.Length; i++)
-        {
-            if (rest[i] == '(') depth++;
-            else if (rest[i] == ')' && --depth == 0) return rest[..i];
-        }
-        return null;
+        var openIdx = marker + keyword.Length;
+        var closeIdx = FindClosingParen(line, openIdx);
+        return closeIdx > openIdx ? line[(openIdx + 1)..closeIdx] : null;
     }
 
     private static string ReadAction(string line, string keyword)
@@ -489,12 +750,17 @@ public static class NslParser
     private static string RemoveQuoted(string line)
     {
         var sb = new StringBuilder(line.Length);
-        var inQuotes = false;
+        char? quote = null;
         for (var i = 0; i < line.Length; i++)
         {
-            if (line[i] == '\\' && inQuotes) { i++; continue; }
-            if (line[i] == '"') { inQuotes = !inQuotes; sb.Append(' '); continue; }
-            sb.Append(inQuotes ? ' ' : line[i]);
+            if (line[i] == '\\' && quote is not null) { i++; continue; }
+            if (line[i] is '"' or '\'' && (quote is null || quote == line[i]))
+            {
+                quote = quote is null ? line[i] : null;
+                sb.Append(' ');
+                continue;
+            }
+            sb.Append(quote is not null ? ' ' : line[i]);
         }
         return sb.ToString();
     }
@@ -525,8 +791,12 @@ public static class NslParser
         return null;
     }
 
-    private static string Unquote(string value) =>
-        value.Length >= 2 && value[0] == '"' && value[^1] == '"'
-            ? value[1..^1].Replace("\\\"", "\"").Replace("\\\\", "\\")
-            : value;
+    private static string Unquote(string value)
+    {
+        if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
+            return value[1..^1].Replace("\\\"", "\"").Replace("\\\\", "\\");
+        if (value.Length >= 2 && value[0] == '\'' && value[^1] == '\'')
+            return value[1..^1].Replace("\\'", "'").Replace("\\\\", "\\");
+        return value;
+    }
 }

@@ -204,7 +204,9 @@ public static class PlanQuotas
 
         return planCode?.Trim().ToLowerInvariant() switch
         {
+            "enterprise" => PlanTier.Enterprise,
             "team" => PlanTier.Team,
+            "free" => PlanTier.Free,
             _ => PlanTier.Pro,
         };
     }

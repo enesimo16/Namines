@@ -23,7 +23,8 @@ public sealed record LlmRequest(
     byte[]? ImageBytes = null,
     string? ImageMimeType = null,
     bool JsonResponse = false,
-    string? FeatureKey = null);
+    string? FeatureKey = null,
+    bool AllowPartialOnTruncation = false);
 
 /// <summary>
 /// LLM tamamlama motorunun standart yanıtı.
@@ -228,6 +229,40 @@ public sealed class OrchestrationWorkspace
             Timeline.Add($"[{step.Kind}] {step.Message}");
 
         Progress?.Report(step);
+    }
+
+    public IReadOnlyList<string> GetTimelineSnapshot()
+    {
+        lock (_sync)
+            return Timeline.ToList();
+    }
+
+    public IReadOnlyList<string> GetMergeNotesSnapshot()
+    {
+        lock (_sync)
+            return MergeNotes.ToList();
+    }
+
+    public IReadOnlyList<PlusGainItem> GetGainsSnapshot()
+    {
+        lock (_sync)
+            return CumulativePlusGains.ToList();
+    }
+
+    public void ApplyNslPatch(ISchemaContextEngine contextEngine, string? rawPatch)
+    {
+        if (string.IsNullOrWhiteSpace(rawPatch)) return;
+        lock (_sync)
+        {
+            var (merged, notes) = contextEngine.MergeNslIntoSchema(
+                CurrentSchema, rawPatch, TaskInput.Engine, preserveExistingUuids: true);
+            CurrentSchema = merged;
+            foreach (var n in notes)
+            {
+                if (!string.IsNullOrWhiteSpace(n))
+                    MergeNotes.Add(n);
+            }
+        }
     }
 
     /// <summary>

@@ -168,31 +168,31 @@ public sealed class UnifiedAiService : IAIService
     }
 
     public Task<DatabaseSchema> ParseDbContextToSchemaAsync(string dbContextCode, DatabaseType dbType)
-        => _lifecycle.ParseDbContextToSchemaAsync(dbContextCode, dbType);
+        => _lifecycle.ParseDbContextToSchemaAsync(dbContextCode, dbType, providerHint: _forcedProviderHint);
 
     public Task<MigrationResult> GenerateMigrationCodeAsync(DatabaseSchema oldSchema, DatabaseSchema newSchema, DatabaseType dbType)
-        => _lifecycle.GenerateMigrationCodeAsync(oldSchema, newSchema, dbType);
+        => _lifecycle.GenerateMigrationCodeAsync(oldSchema, newSchema, dbType, providerHint: _forcedProviderHint);
 
     public Task<string> GenerateSmartSeedSqlAsync(DatabaseSchema schema, DatabaseType dbType, string domain, int rowCount)
-        => _lifecycle.GenerateSmartSeedSqlAsync(schema, dbType, domain, rowCount);
+        => _lifecycle.GenerateSmartSeedSqlAsync(schema, dbType, domain, rowCount, providerHint: _forcedProviderHint);
 
     public Task<string> GenerateMockDataAsync(DatabaseSchema schema)
-        => _lifecycle.GenerateMockDataAsync(schema);
+        => _lifecycle.GenerateMockDataAsync(schema, providerHint: _forcedProviderHint);
 
     public Task<string> GenerateProjectSummaryAsync(DatabaseSchema schema, string projectName)
-        => _lifecycle.GenerateProjectSummaryAsync(schema, projectName);
+        => _lifecycle.GenerateProjectSummaryAsync(schema, projectName, providerHint: _forcedProviderHint);
 
     public Task<string> GenerateStreamlitAppAsync(DatabaseSchema schema, DatabaseType dbType)
-        => _lifecycle.GenerateStreamlitAppAsync(schema, dbType);
+        => _lifecycle.GenerateStreamlitAppAsync(schema, dbType, providerHint: _forcedProviderHint);
 
     public Task<DatabaseSchema> AnalyzeImageAsync(byte[] imageBytes, string mimeType)
-        => _lifecycle.AnalyzeImageAsync(imageBytes, mimeType);
+        => _lifecycle.AnalyzeImageAsync(imageBytes, mimeType, providerHint: _forcedProviderHint);
 
     public Task<string> ExplainImpactAsync(ImpactReport impact)
-        => _lifecycle.ExplainImpactAsync(impact);
+        => _lifecycle.ExplainImpactAsync(impact, providerHint: _forcedProviderHint);
 
     public Task<string> GenerateSqlFromQuestionAsync(DatabaseSchema schema, DatabaseType dbType, string question)
-        => _lifecycle.GenerateSqlFromQuestionAsync(schema, dbType, question);
+        => _lifecycle.GenerateSqlFromQuestionAsync(schema, dbType, question, providerHint: _forcedProviderHint);
 }
 
 /// <summary>

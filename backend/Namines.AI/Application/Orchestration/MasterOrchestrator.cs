@@ -24,6 +24,7 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
     private readonly SurgicalMutationSubAgent _surgicalMutation;
     private readonly LifecycleTaskSubAgent _lifecycle;
     private readonly IAutonomousSwarmTelemetry? _telemetry;
+    private readonly ProgrammabilityArchitectSubAgent? _programmability;
 
     public MasterOrchestrator(
         ISchemaContextEngine contextEngine,
@@ -34,7 +35,8 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
         DeterministicRepairSubAgent deterministicRepair,
         SurgicalMutationSubAgent surgicalMutation,
         LifecycleTaskSubAgent lifecycle,
-        IAutonomousSwarmTelemetry? telemetry = null)
+        IAutonomousSwarmTelemetry? telemetry = null,
+        ProgrammabilityArchitectSubAgent? programmability = null)
     {
         _contextEngine = contextEngine;
         _cartographer = cartographer;
@@ -45,6 +47,7 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
         _surgicalMutation = surgicalMutation;
         _lifecycle = lifecycle;
         _telemetry = telemetry;
+        _programmability = programmability;
     }
 
     public async Task<MasterVerdict> OrchestrateAsync(
@@ -76,10 +79,16 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
         await IngestVisionIfPresentAsync(workspace, ct).ConfigureAwait(false);
 
         // Faz 1: Haritacı + Topolojik Planlayıcı
-        await RunSubAgentAsync(swarm, AgentKind.Cartographer, "cartographer", "Çoklu kaynak taraması ve L0 iskelet",
+        await swarm.RunScopedAsync(
+            AgentKind.Cartographer,
+            "cartographer",
+            "Çoklu kaynak taraması ve L0 iskelet",
             inst => _cartographer.ExecuteAsync(inst, workspace, ct)).ConfigureAwait(false);
 
-        var plan = await RunSubAgentAsync(swarm, AgentKind.TopologicalPlanner, "topological-planner", "Tier 0..N bağımlılık dalga planı",
+        var plan = await swarm.RunScopedAsync(
+            AgentKind.TopologicalPlanner,
+            "topological-planner",
+            "Tier 0..N bağımlılık dalga planı",
             inst => _planner.ExecuteAsync(inst, workspace, ct)).ConfigureAwait(false);
 
         // Faz 2: [+] Yapıcı İnşa & İlk [-] Eleştirel Denetim
@@ -123,8 +132,8 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
             TotalIterations: iteration,
             TotalSubAgentsSpawned: spawned,
             TotalSubAgentsRetired: retired,
-            ExecutionTimeline: workspace.Timeline.ToList(),
-            MergeNotes: workspace.MergeNotes.ToList());
+            ExecutionTimeline: workspace.GetTimelineSnapshot(),
+            MergeNotes: workspace.GetMergeNotesSnapshot());
 
         _telemetry?.RecordRun(input, verdict);
         return verdict;
@@ -181,7 +190,8 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
         CancellationToken ct)
     {
         var input = workspace.TaskInput;
-        var repairBudget = Math.Clamp(input.MaxAutonomyWaves, 1, 3);
+        var repairBudget = Math.Clamp(input.MaxRepairRounds, 1, 3);
+        string? prevFingerprint = null;
 
         for (var round = 0; round < repairBudget; round++)
         {
@@ -192,31 +202,58 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
             if (unresolved.Count == 0 && latestMinus.IsCleanOfBlockers)
                 break;
 
+            var fingerprint = BuildFindingFingerprint(unresolved);
+            if (round > 0 && string.Equals(fingerprint, prevFingerprint, StringComparison.Ordinal))
+            {
+                workspace.RecordStep(AgentStep.Master(
+                    $"İyileştirme döngüsü tur {round + 1}'de durağanlığa ulaştı; kalan bulgular raporlanarak sonlandırılıyor."));
+                break;
+            }
+            prevFingerprint = fingerprint;
+
             iteration++;
 
-            if (unresolved.Any(f => f.IsDeterministicAutoFixable))
+            if (round == 0 && unresolved.Any(f => f.IsDeterministicAutoFixable))
             {
-                await RunSubAgentAsync(
-                    swarm, AgentKind.SchemaMutator, $"auto-repair-iter{iteration}",
+                await swarm.RunScopedAsync(
+                    AgentKind.SchemaMutator,
+                    $"auto-repair-iter{iteration}",
                     "Oto-onarılabilir hataların 0-token giderimi",
                     inst => _deterministicRepair.ExecuteAsync(inst, workspace, ct)).ConfigureAwait(false);
             }
 
-            var llmTargets = unresolved.Where(f => !f.IsDeterministicAutoFixable).Take(10).ToList();
+            // İkinci+ turda hâlâ kapanmamış auto-fixable bulgular LLM/programlanabilirlik katmanına yükseltilir.
+            var escalated = round == 0
+                ? unresolved.Where(f => !f.IsDeterministicAutoFixable).ToList()
+                : unresolved;
+
+            var progTargets = _programmability is not null
+                ? escalated.Where(IsProgrammabilityFinding).Take(10).ToList()
+                : new List<MinusFindingItem>();
+
+            if (progTargets.Count > 0 && _programmability is not null)
+            {
+                await swarm.RunScopedAsync(
+                    AgentKind.ProgrammabilityArchitect,
+                    $"prog-repair-iter{iteration}",
+                    $"Trigger/Prosedür onarımı ve lehçe uyarlaması ({progTargets.Count} bulgu)",
+                    inst => _programmability.ExecuteRepairAsync(inst, workspace, progTargets, ct)).ConfigureAwait(false);
+            }
+
+            var llmTargets = escalated
+                .Where(f => _programmability is null || !IsProgrammabilityFinding(f))
+                .Take(10)
+                .ToList();
+
             if (llmTargets.Count > 0)
             {
-                var patch = await RunSubAgentAsync(
-                    swarm, AgentKind.SchemaMutator, $"surgical-repair-iter{iteration}",
+                var patch = await swarm.RunScopedAsync(
+                    AgentKind.SchemaMutator,
+                    $"surgical-repair-iter{iteration}",
                     $"[-] eksikleri için L1 alt grafik cerrahisi ({llmTargets.Count} bulgu)",
                     inst => _surgicalMutation.ExecuteAsync(inst, (workspace, llmTargets), ct)).ConfigureAwait(false);
 
-                if (!string.IsNullOrWhiteSpace(patch))
-                {
-                    var (merged, notes) = _contextEngine.MergeNslIntoSchema(
-                        workspace.CurrentSchema, patch, input.Engine, preserveExistingUuids: true);
-                    workspace.CurrentSchema = merged;
-                    workspace.AddMergeNotes(notes);
-                }
+                workspace.ApplyNslPatch(_contextEngine, patch);
             }
 
             workspace.UpsertContracts(_contextEngine.ExtractLockedContracts(workspace.CurrentSchema));
@@ -231,30 +268,27 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
         return (iteration, latestPlus, latestMinus);
     }
 
-    private static async Task<T> RunSubAgentAsync<T>(
-        IAgentSwarmRuntime swarm,
-        AgentKind kind,
-        string name,
-        string purpose,
-        Func<AgentInstance, Task<T>> work)
-    {
-        var inst = swarm.SpawnAgent(kind, name, purpose);
-        try
-        {
-            return await work(inst).ConfigureAwait(false);
-        }
-        finally
-        {
-            swarm.RetireAgent(inst.AgentId);
-        }
-    }
+    private static bool IsProgrammabilityFinding(MinusFindingItem f)
+        => f.Code.StartsWith("PROG-", StringComparison.OrdinalIgnoreCase) ||
+           (string.Equals(f.Code, "NSL024", StringComparison.OrdinalIgnoreCase) &&
+            (f.ProblemDescription.Contains("Trigger", StringComparison.OrdinalIgnoreCase) ||
+             f.ProblemDescription.Contains("Stored procedure", StringComparison.OrdinalIgnoreCase)));
+
+    private static string BuildFindingFingerprint(IReadOnlyList<MinusFindingItem> unresolved)
+        => string.Join(
+            "|",
+            unresolved
+                .OrderBy(f => f.Code, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(f => f.TableName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(f => f.ColumnName, StringComparer.OrdinalIgnoreCase)
+                .Select(f => $"{f.Code}:{f.Severity}:{f.TableName}:{f.ColumnName}"));
 
     private static PlusReport BuildPlusSnapshot(OrchestrationWorkspace workspace, int iteration)
     {
         var plannedTotal = Math.Max(1, workspace.Plan?.TotalPlannedTables ?? workspace.CurrentSchema.Tables.Count);
         return new PlusReport(
             WaveOrIteration: iteration,
-            Gains: workspace.CumulativePlusGains.ToList(),
+            Gains: workspace.GetGainsSnapshot(),
             LockedContracts: workspace.LockedContracts,
             CompletedDomains: workspace.CompletedDomains.ToList(),
             TotalTablesBuilt: workspace.CurrentSchema.Tables.Count,
@@ -265,9 +299,15 @@ public sealed class MasterOrchestrator : IMasterOrchestrator
     private static double ComputeQualityScore(PlusReport plus, MinusReport minus)
     {
         var baseScore = Math.Clamp(plus.CoverageRatio, 0.0, 1.0) * 0.4 + 0.6;
+        var structuralCount = minus.Findings.Count(f => f.Severity == MinusSeverity.Structural);
+        var dbaOnlyCount = minus.Findings.Count > 0
+            ? minus.Findings.Count(f => f.Severity == MinusSeverity.DbaOptimization)
+            : minus.DbaWarningCount;
+
         var penalty = minus.DeterministicErrorCount * 0.25 +
                       minus.SemanticGapCount * 0.10 +
-                      minus.DbaWarningCount * 0.02;
+                      structuralCount * 0.08 +
+                      dbaOnlyCount * 0.02;
         return Math.Round(Math.Clamp(baseScore - penalty, 0.0, 1.0), 3);
     }
 

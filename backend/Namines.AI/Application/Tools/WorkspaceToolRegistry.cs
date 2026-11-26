@@ -92,6 +92,37 @@ public sealed class WorkspaceToolRegistry : IAiWorkspaceToolRegistry
 
         var nsl = NslWriter.Write(extracted, engine);
         var (merged, _) = contextEngine.MergeNslIntoSchema(current, nsl, engine, preserveExistingUuids: true);
+
+        // NSL henüz trigger/SP/RLS taşımadığı için çıkarılan şemadaki programlanabilir nesneleri ve RLS bayraklarını koru.
+        if (extracted.Triggers.Count > 0)
+        {
+            var seenTrg = merged.Triggers.Select(t => t.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var trg in extracted.Triggers)
+            {
+                if (seenTrg.Add(trg.Id))
+                    merged.Triggers.Add(trg);
+            }
+        }
+
+        if (extracted.StoredProcedures.Count > 0)
+        {
+            var seenSp = merged.StoredProcedures.Select(p => $"{p.Name}:{p.TargetEngine}").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var sp in extracted.StoredProcedures)
+            {
+                if (seenSp.Add($"{sp.Name}:{sp.TargetEngine}"))
+                    merged.StoredProcedures.Add(sp);
+            }
+        }
+
+        foreach (var srcTable in extracted.Tables.Where(t => t.EnableRls || t.RlsPolicies.Count > 0))
+        {
+            var dstTable = merged.Tables.FirstOrDefault(t => string.Equals(t.Name, srcTable.Name, StringComparison.OrdinalIgnoreCase));
+            if (dstTable is null) continue;
+            if (srcTable.EnableRls) dstTable.EnableRls = true;
+            if (dstTable.RlsPolicies.Count == 0 && srcTable.RlsPolicies.Count > 0)
+                dstTable.RlsPolicies.AddRange(srcTable.RlsPolicies);
+        }
+
         return merged;
     }
 
@@ -397,20 +428,7 @@ public sealed class WorkspaceToolRegistry : IAiWorkspaceToolRegistry
                     IsDeterministicAutoFixable: nf.AutoFixable));
             }
 
-            foreach (var ci in FkCascadeAnalyzer.Analyze(schema, primaryEngine))
-            {
-                idx++;
-                findings.Add(new MinusFindingItem(
-                    Id: $"cascade-{idx}",
-                    Code: $"CASCADE-{ci.Kind}",
-                    Severity: MinusSeverity.Blocker,
-                    TableName: ci.FromTable,
-                    ColumnName: null,
-                    ProblemDescription: ci.Message,
-                    ActionableDirective: $"{ci.FromTable} -> {ci.ToTable} ilişkisindeki cascade yayılımını NO ACTION'a çevir.",
-                    SourceSubAgent: "DeterministicCritic",
-                    IsDeterministicAutoFixable: true));
-            }
+            // Not: FkCascadeAnalyzer NslValidator.Validate içindeki NSL006/NSL007 kurallarıyla zaten çalıştırılır; yinelenen çağrı kaldırıldı.
 
             var meta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (_ddlFactory is not null)

@@ -1,6 +1,6 @@
-using System.Text.Json;
 using Namines.Core.Models;
 using Namines.Core.Enums;
+using Namines.Core.Nsl;
 
 namespace Namines.Core.Prompts;
 
@@ -32,16 +32,16 @@ KURALLAR:
 
     public static string BuildUserPrompt(DatabaseSchema oldSchema, DatabaseSchema newSchema, DatabaseType dbType)
     {
-        var oldJson = JsonSerializer.Serialize(oldSchema);
-        var newJson = JsonSerializer.Serialize(newSchema);
+        var oldNsl = NslWriter.Write(oldSchema, dbType);
+        var newNsl = NslWriter.Write(newSchema, dbType);
 
         return $@"Hedef Veritabanı Türü: {dbType}
 
-ESKİ ŞEMA (JSON):
-{oldJson}
+ESKİ ŞEMA (NSL 1.0):
+{oldNsl}
 
-YENİ ŞEMA (JSON):
-{newJson}
+YENİ ŞEMA (NSL 1.0):
+{newNsl}
 
 Lütfen yukarıdaki iki şema arasındaki farkları hesapla ve kurallara uygun olarak JSON objesini döndür.";
     }

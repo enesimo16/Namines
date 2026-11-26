@@ -33,13 +33,9 @@ public sealed class ProgrammabilityArchitectSubAgent
         "procedure", "stored procedure", "prosedür", "prosedur",
         "sp_", "fn_", "function", "fonksiyon", "routine", "rutin",
         "after insert", "before insert", "after update", "before update",
-        "after delete", "before delete", "audit trigger", "stok düş", "stock",
-        "ciro", "revenue", "plpgsql", "t-sql", "pl/sql",
+        "after delete", "before delete", "instead of", "audit trigger", "stok düş",
+        "plpgsql", "t-sql", "pl/sql",
     };
-
-    private static readonly Regex CodeFenceRegex = new(
-        @"^```[a-zA-Z0-9_-]*\s*|\s*```$",
-        RegexOptions.Compiled | RegexOptions.Multiline);
 
     private static readonly Regex ProcedureNameRegex = new(
         @"\b(?<name>(?:sp|usp|proc|fn)_[a-zA-Z0-9_]+)\b",
@@ -136,25 +132,121 @@ public sealed class ProgrammabilityArchitectSubAgent
         return new ProgrammabilitySynthesisResult(triggers, procedures, notes);
     }
 
+    public async Task<ProgrammabilitySynthesisResult> ExecuteRepairAsync(
+        AgentInstance self,
+        OrchestrationWorkspace workspace,
+        IReadOnlyList<MinusFindingItem> directives,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        var input = workspace.TaskInput;
+        if (workspace.CurrentSchema.Tables.Count == 0 || directives.Count == 0)
+            return new ProgrammabilitySynthesisResult(Array.Empty<SchemaTrigger>(), Array.Empty<SchemaStoredProcedure>(), Array.Empty<string>());
+
+        var triggers = new List<SchemaTrigger>();
+        var procedures = new List<SchemaStoredProcedure>();
+        var notes = new List<string>();
+
+        if (_llm.IsConfiguredFor(input.ProviderHint))
+        {
+            var directiveBlock = string.Join("\n", directives.Take(10).Select(d => $"- [{d.Code}] {d.ProblemDescription} -> {d.ActionableDirective}"));
+            var raw = await RequestProgrammabilityFromLlmAsync(
+                workspace,
+                ct,
+                $"Repair/port ONLY the following programmability issues to {input.Engine}:\n{directiveBlock}").ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(raw))
+                ParseLlmPayload(raw, workspace.CurrentSchema, input.Engine, triggers, procedures);
+        }
+
+        // LLM yoksa veya çeviri dönmediyse uyumsuz motor trigger/SP'lerini deterministik şablonla port et.
+        if (triggers.Count == 0)
+        {
+            foreach (var oldTrg in workspace.CurrentSchema.Triggers.Where(t => t.TargetEngine != input.Engine).ToList())
+            {
+                var table = ResolveTable(workspace.CurrentSchema, oldTrg.TableId);
+                var timing = SchemaRulePredicates.NormalizeTriggerTiming(oldTrg.Timing);
+                var ev = SchemaRulePredicates.NormalizeTriggerEvent(oldTrg.Event);
+                triggers.Add(new SchemaTrigger
+                {
+                    Id = oldTrg.Id,
+                    StableUuid = oldTrg.StableUuid,
+                    TableId = table.Id,
+                    Timing = input.Engine == DatabaseType.MSSQL && timing == "Before" ? "After" : timing,
+                    Event = ev,
+                    TargetEngine = input.Engine,
+                    Body = BuildEngineTriggerSql(table, timing, ev, input.Engine),
+                });
+            }
+        }
+
+        if (procedures.Count == 0 && input.Engine != DatabaseType.SQLite)
+        {
+            foreach (var oldSp in workspace.CurrentSchema.StoredProcedures.Where(p => p.TargetEngine != input.Engine).ToList())
+            {
+                var table = workspace.CurrentSchema.Tables[0];
+                var firstParam = oldSp.Parameters.FirstOrDefault();
+                procedures.Add(new SchemaStoredProcedure
+                {
+                    Id = oldSp.Id,
+                    StableUuid = oldSp.StableUuid,
+                    Name = oldSp.Name,
+                    TargetEngine = input.Engine,
+                    Parameters = oldSp.Parameters.ToList(),
+                    Body = BuildEngineProcedureSql(
+                        oldSp.Name,
+                        table,
+                        firstParam?.Name ?? $"p_{SchemaIdConvention.Normalize(table.Name)}_id",
+                        firstParam?.Type ?? "UUID",
+                        input.Engine),
+                });
+            }
+        }
+
+        if (input.Engine == DatabaseType.SQLite &&
+            workspace.CurrentSchema.StoredProcedures.RemoveAll(p => p.TargetEngine != input.Engine) > 0)
+        {
+            notes.Add("SQLite saklı yordam desteklemediği için uyumsuz stored procedure'ler temizlendi.");
+        }
+
+        var (addedTrg, updTrg, addedSp, updSp) = workspace.UpsertProgrammability(triggers, procedures);
+        if (addedTrg + updTrg + addedSp + updSp > 0)
+            notes.Add($"Programlanabilirlik onarımı [{input.Engine}]: +{addedTrg}/~{updTrg} trigger, +{addedSp}/~{updSp} prosedür.");
+
+        if (notes.Count > 0)
+        {
+            workspace.Swarm.SendMessage(
+                self.AgentId,
+                workspace.MasterAgentId,
+                "programmability.repaired",
+                string.Join(" ", notes));
+        }
+
+        return new ProgrammabilitySynthesisResult(triggers, procedures, notes);
+    }
+
     private async Task<string> RequestProgrammabilityFromLlmAsync(
         OrchestrationWorkspace workspace,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? customRequestOverride = null)
     {
         var input = workspace.TaskInput;
-        var focusTables = workspace.CurrentSchema.Tables.Take(12).Select(t => t.Name).ToList();
+        var focusTables = SelectFocusTables(workspace.CurrentSchema, input.Prompt, 12);
         var skeleton = workspace.Skeleton ?? _contextEngine.BuildSkeleton(workspace.CurrentSchema, input.Engine);
         var subgraph = _contextEngine.ExtractSubgraph(workspace.CurrentSchema, focusTables, input.Engine);
 
         var sys =
             "You are Namines Database Programmability Architect.\n" +
             "Generate database Triggers and Stored Procedures for the requested target SQL dialect.\n" +
+            (input.Engine == DatabaseType.SQLite
+                ? "NOTE: Target engine is SQLite — SQLite does NOT support CREATE PROCEDURE; emit empty storedProcedures [] and express automation via Triggers.\n"
+                : string.Empty) +
             "Respond ONLY with valid JSON matching this schema:\n" +
             "{\n" +
             "  \"triggers\": [\n" +
             "    {\n" +
             "      \"id\": \"trg_table_after_insert\",\n" +
             "      \"tableName\": \"exact_table_name\",\n" +
-            "      \"timing\": \"Before\" | \"After\",\n" +
+            "      \"timing\": \"Before\" | \"After\" | \"InsteadOf\",\n" +
             "      \"event\": \"Insert\" | \"Update\" | \"Delete\",\n" +
             "      \"body\": \"Complete executable SQL trigger definition for target engine\"\n" +
             "    }\n" +
@@ -172,7 +264,7 @@ public sealed class ProgrammabilityArchitectSubAgent
 
         var user = new StringBuilder();
         user.AppendLine($"Target Engine: {input.Engine}");
-        user.AppendLine($"Request: {input.Prompt}");
+        user.AppendLine($"Request: {customRequestOverride ?? input.Prompt}");
         user.AppendLine();
         user.AppendLine("Schema Topology (L0):");
         user.AppendLine(skeleton.CompactTextMap);
@@ -200,6 +292,52 @@ public sealed class ProgrammabilityArchitectSubAgent
         }
     }
 
+    private static IReadOnlyList<string> SelectFocusTables(
+        DatabaseSchema schema,
+        string? prompt,
+        int limit)
+    {
+        var selected = new List<string>(limit);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var lowerPrompt = (prompt ?? string.Empty).ToLowerInvariant();
+
+        if (!string.IsNullOrWhiteSpace(lowerPrompt))
+        {
+            foreach (var table in schema.Tables)
+            {
+                var norm = table.Name.ToLowerInvariant();
+                var singular = IdentifierInflector.Singularize(norm);
+                if ((lowerPrompt.Contains(norm, StringComparison.Ordinal) ||
+                     (singular.Length > 2 && lowerPrompt.Contains(singular, StringComparison.Ordinal))) &&
+                    seen.Add(table.Name))
+                {
+                    selected.Add(table.Name);
+                    if (selected.Count >= limit) return selected;
+                }
+            }
+        }
+
+        var degreeById = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rel in schema.Relations)
+        {
+            degreeById[rel.SourceTableId] = degreeById.GetValueOrDefault(rel.SourceTableId) + 1;
+            degreeById[rel.TargetTableId] = degreeById.GetValueOrDefault(rel.TargetTableId) + 1;
+        }
+
+        foreach (var table in schema.Tables
+            .OrderByDescending(t => degreeById.GetValueOrDefault(t.Id))
+            .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (seen.Add(table.Name))
+            {
+                selected.Add(table.Name);
+                if (selected.Count >= limit) break;
+            }
+        }
+
+        return selected;
+    }
+
     private static void ParseLlmPayload(
         string raw,
         DatabaseSchema schema,
@@ -207,15 +345,12 @@ public sealed class ProgrammabilityArchitectSubAgent
         List<SchemaTrigger> triggers,
         List<SchemaStoredProcedure> procedures)
     {
-        var cleaned = CodeFenceRegex.Replace(raw, string.Empty).Trim();
-        var start = cleaned.IndexOf('{');
-        var end = cleaned.LastIndexOf('}');
-        if (start < 0 || end <= start) return;
+        var jsonSlice = LlmPayloadParser.ExtractJsonObject(raw);
+        if (string.IsNullOrWhiteSpace(jsonSlice) || !jsonSlice.TrimStart().StartsWith('{')) return;
 
-        var jsonSlice = cleaned[start..(end + 1)];
         try
         {
-            using var doc = JsonDocument.Parse(JsonSanitizerPreprocessor.Sanitize(jsonSlice));
+            using var doc = JsonDocument.Parse(jsonSlice);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return;
 
@@ -223,17 +358,17 @@ public sealed class ProgrammabilityArchitectSubAgent
             {
                 foreach (var item in trgArr.EnumerateArray())
                 {
-                    var body = ReadString(item, "body");
+                    var body = LlmPayloadParser.ReadString(item, "body");
                     if (string.IsNullOrWhiteSpace(body)) continue;
 
-                    var tableRef = ReadString(item, "tableId");
+                    var tableRef = LlmPayloadParser.ReadString(item, "tableId");
                     if (string.IsNullOrWhiteSpace(tableRef))
-                        tableRef = ReadString(item, "tableName");
+                        tableRef = LlmPayloadParser.ReadString(item, "tableName");
 
                     var matchedTable = ResolveTable(schema, tableRef);
-                    var timing = NormalizeTiming(ReadString(item, "timing"));
-                    var ev = NormalizeEvent(ReadString(item, "event"));
-                    var id = ReadString(item, "id");
+                    var timing = SchemaRulePredicates.NormalizeTriggerTiming(LlmPayloadParser.ReadString(item, "timing"));
+                    var ev = SchemaRulePredicates.NormalizeTriggerEvent(LlmPayloadParser.ReadString(item, "event"));
+                    var id = LlmPayloadParser.ReadString(item, "id");
                     if (string.IsNullOrWhiteSpace(id))
                         id = $"trg_{SchemaIdConvention.Normalize(matchedTable.Name)}_{timing.ToLowerInvariant()}_{ev.ToLowerInvariant()}";
 
@@ -250,12 +385,14 @@ public sealed class ProgrammabilityArchitectSubAgent
                 }
             }
 
-            if (root.TryGetProperty("storedProcedures", out var spArr) && spArr.ValueKind == JsonValueKind.Array)
+            if (engine != DatabaseType.SQLite &&
+                root.TryGetProperty("storedProcedures", out var spArr) &&
+                spArr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in spArr.EnumerateArray())
                 {
-                    var name = ReadString(item, "name");
-                    var body = ReadString(item, "body");
+                    var name = LlmPayloadParser.ReadString(item, "name");
+                    var body = LlmPayloadParser.ReadString(item, "body");
                     if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(body)) continue;
 
                     var parms = new List<SchemaStoredProcedureParameter>();
@@ -263,8 +400,8 @@ public sealed class ProgrammabilityArchitectSubAgent
                     {
                         foreach (var p in pArr.EnumerateArray())
                         {
-                            var pName = ReadString(p, "name");
-                            var pType = ReadString(p, "type");
+                            var pName = LlmPayloadParser.ReadString(p, "name");
+                            var pType = LlmPayloadParser.ReadString(p, "type");
                             if (!string.IsNullOrWhiteSpace(pName))
                             {
                                 parms.Add(new SchemaStoredProcedureParameter
@@ -276,7 +413,7 @@ public sealed class ProgrammabilityArchitectSubAgent
                         }
                     }
 
-                    var id = ReadString(item, "id");
+                    var id = LlmPayloadParser.ReadString(item, "id");
                     procedures.Add(new SchemaStoredProcedure
                     {
                         Id = string.IsNullOrWhiteSpace(id) ? SchemaIdConvention.Normalize(name) : id,
@@ -319,7 +456,14 @@ public sealed class ProgrammabilityArchitectSubAgent
         if (wantsTrigger && triggers.Count == 0 && schema.Tables.Count > 0)
         {
             var target = ResolveTableFromPrompt(schema, prompt);
-            var timing = prompt.Contains("before", StringComparison.OrdinalIgnoreCase) ? "Before" : "After";
+            var timing = prompt.Contains("instead of", StringComparison.OrdinalIgnoreCase)
+                ? "InsteadOf"
+                : prompt.Contains("before", StringComparison.OrdinalIgnoreCase)
+                    ? "Before"
+                    : "After";
+            if (engine == DatabaseType.MSSQL && timing == "Before")
+                timing = "After";
+
             var ev = prompt.Contains("delete", StringComparison.OrdinalIgnoreCase)
                 ? "Delete"
                 : prompt.Contains("update", StringComparison.OrdinalIgnoreCase)
@@ -338,7 +482,7 @@ public sealed class ProgrammabilityArchitectSubAgent
             });
         }
 
-        if (wantsProcedure && procedures.Count == 0 && schema.Tables.Count > 0)
+        if (wantsProcedure && engine != DatabaseType.SQLite && procedures.Count == 0 && schema.Tables.Count > 0)
         {
             var match = ProcedureNameRegex.Match(prompt);
             var target = ResolveTableFromPrompt(schema, prompt);
@@ -384,9 +528,9 @@ public sealed class ProgrammabilityArchitectSubAgent
         foreach (var table in schema.Tables)
         {
             var norm = table.Name.ToLowerInvariant();
-            var singular = norm.EndsWith('s') && norm.Length > 2 ? norm[..^1] : norm;
+            var singular = IdentifierInflector.Singularize(norm);
             if (lower.Contains(norm, StringComparison.Ordinal) ||
-                lower.Contains(singular, StringComparison.Ordinal))
+                (singular.Length > 2 && lower.Contains(singular, StringComparison.Ordinal)))
                 return table;
         }
         return schema.Tables[0];
@@ -395,27 +539,37 @@ public sealed class ProgrammabilityArchitectSubAgent
     private static string BuildEngineTriggerSql(SchemaTable table, string timing, string ev, DatabaseType engine)
     {
         var tName = table.Name;
-        var timingSql = timing.Equals("Before", StringComparison.OrdinalIgnoreCase) ? "BEFORE" : "AFTER";
+        var effectiveTiming = engine == DatabaseType.MSSQL && timing.Equals("Before", StringComparison.OrdinalIgnoreCase)
+            ? "After"
+            : timing;
+        var timingSql = effectiveTiming.ToUpperInvariant() switch
+        {
+            "BEFORE" => "BEFORE",
+            "INSTEADOF" => "INSTEAD OF",
+            _ => "AFTER",
+        };
         var eventSql = ev.ToUpperInvariant();
-        var trgName = $"trg_{SchemaIdConvention.Normalize(tName)}_{timing.ToLowerInvariant()}_{ev.ToLowerInvariant()}";
+        var pkName = table.Columns.FirstOrDefault(c => c.IsPK)?.Name ?? "id";
+        var trgName = $"trg_{SchemaIdConvention.Normalize(tName)}_{effectiveTiming.ToLowerInvariant()}_{ev.ToLowerInvariant()}";
         var fnName = $"fn_{trgName}";
         var hasUpdatedAt = table.Columns.Any(c => string.Equals(c.Name, "updated_at", StringComparison.OrdinalIgnoreCase));
         var pgAction = hasUpdatedAt && eventSql == "UPDATE"
             ? "NEW.updated_at := CURRENT_TIMESTAMP;"
             : "-- Domain side-effect / audit assertion";
+        var pgReturn = timingSql == "BEFORE" && eventSql == "DELETE" ? "RETURN OLD;" : "RETURN NEW;";
 
         return engine switch
         {
             DatabaseType.MSSQL =>
-                $"CREATE OR ALTER TRIGGER [dbo].[{trgName}] ON [dbo].[{tName}]\n{timingSql} {eventSql}\nAS\nBEGIN\n  SET NOCOUNT ON;\n  -- Trigger logic on {tName}\n  {(hasUpdatedAt ? $"UPDATE t SET updated_at = GETUTCDATE() FROM [dbo].[{tName}] t INNER JOIN inserted i ON t.id = i.id;" : "SELECT 1;")}\nEND;",
+                $"CREATE OR ALTER TRIGGER [dbo].[{trgName}] ON [dbo].[{tName}]\n{timingSql} {eventSql}\nAS\nBEGIN\n  SET NOCOUNT ON;\n  -- Trigger logic on {tName}\n  {(hasUpdatedAt ? $"UPDATE t SET updated_at = GETUTCDATE() FROM [dbo].[{tName}] t INNER JOIN inserted i ON t.[{pkName}] = i.[{pkName}];" : "SELECT 1;")}\nEND;",
             DatabaseType.MySQL or DatabaseType.MariaDB =>
                 $"CREATE TRIGGER `{trgName}` {timingSql} {eventSql} ON `{tName}`\nFOR EACH ROW\nBEGIN\n  {(hasUpdatedAt && timingSql == "BEFORE" ? "SET NEW.updated_at = CURRENT_TIMESTAMP;" : "SET @namines_trg_fired = 1;")}\nEND;",
             DatabaseType.Oracle =>
                 $"CREATE OR REPLACE TRIGGER \"{trgName}\"\n{timingSql} {eventSql} ON \"{tName}\"\nFOR EACH ROW\nBEGIN\n  {(hasUpdatedAt && timingSql == "BEFORE" ? ":NEW.updated_at := CURRENT_TIMESTAMP;" : "NULL;")}\nEND;",
             DatabaseType.SQLite =>
-                $"CREATE TRIGGER IF NOT EXISTS \"{trgName}\" {timingSql} {eventSql} ON \"{tName}\"\nFOR EACH ROW\nBEGIN\n  {(hasUpdatedAt ? $"UPDATE \"{tName}\" SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;" : "SELECT 1;")}\nEND;",
+                $"CREATE TRIGGER IF NOT EXISTS \"{trgName}\" {timingSql} {eventSql} ON \"{tName}\"\nFOR EACH ROW\nBEGIN\n  {(hasUpdatedAt ? $"UPDATE \"{tName}\" SET updated_at = CURRENT_TIMESTAMP WHERE \"{pkName}\" = NEW.\"{pkName}\";" : "SELECT 1;")}\nEND;",
             _ =>
-                $"CREATE OR REPLACE FUNCTION {fnName}() RETURNS TRIGGER AS $$\nBEGIN\n  {pgAction}\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql;\n\nCREATE TRIGGER {trgName}\n{timingSql} {eventSql} ON \"{tName}\"\nFOR EACH ROW EXECUTE FUNCTION {fnName}();",
+                $"CREATE OR REPLACE FUNCTION {fnName}() RETURNS TRIGGER AS $$\nBEGIN\n  {pgAction}\n  {pgReturn}\nEND;\n$$ LANGUAGE plpgsql;\n\nCREATE TRIGGER {trgName}\n{timingSql} {eventSql} ON \"{tName}\"\nFOR EACH ROW EXECUTE FUNCTION {fnName}();",
         };
     }
 
@@ -455,19 +609,4 @@ public sealed class ProgrammabilityArchitectSubAgent
         }
         return upper;
     }
-
-    private static string NormalizeTiming(string? raw)
-        => string.Equals(raw?.Trim(), "Before", StringComparison.OrdinalIgnoreCase) ? "Before" : "After";
-
-    private static string NormalizeEvent(string? raw) => (raw ?? string.Empty).Trim().ToUpperInvariant() switch
-    {
-        "UPDATE" => "Update",
-        "DELETE" => "Delete",
-        _ => "Insert",
-    };
-
-    private static string ReadString(JsonElement el, string prop)
-        => el.TryGetProperty(prop, out var val) && val.ValueKind == JsonValueKind.String
-            ? val.GetString() ?? string.Empty
-            : string.Empty;
 }

@@ -41,4 +41,5 @@ public sealed record OrchestrationTaskInput(
     bool DeepDbaAudit = true,
     bool EnableAutonomyRepair = true,
     byte[]? ImageBytes = null,
-    string? ImageMimeType = null);
+    string? ImageMimeType = null,
+    int MaxRepairRounds = 2);

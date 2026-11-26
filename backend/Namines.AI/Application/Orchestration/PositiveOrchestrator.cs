@@ -65,10 +65,13 @@ public sealed class PositiveOrchestrator : IPositiveOrchestrator
         // Dalga sonrası 0-token yapıcı zincir: FK örme + zaman damgası hizalama + yapısal onarım
         await RunZeroTokenWeaversAsync(workspace, directive, gains, ct).ConfigureAwait(false);
 
-        // Trigger ve Stored Procedure talebi varsa (Canvas evriminde veya son dalgada) sentezle.
+        // Trigger ve Stored Procedure talebi varsa (Canvas evriminde veya etkin dalgaların sonuncusunda) sentezle.
+        var effectiveWaveCount = workspace.Plan is null
+            ? 1
+            : Math.Min(workspace.Plan.Waves.Count, Math.Max(1, workspace.TaskInput.MaxAutonomyWaves));
         var isFinalWave = workspace.Plan is null ||
                           directive.TargetWave is null ||
-                          directive.TargetWave.WaveIndex >= workspace.Plan.Waves.Count - 1;
+                          directive.TargetWave.WaveIndex >= effectiveWaveCount - 1;
 
         if (_programmability is not null &&
             (directive.IsCanvasEvolution || isFinalWave) &&
@@ -89,7 +92,7 @@ public sealed class PositiveOrchestrator : IPositiveOrchestrator
 
         var report = new PlusReport(
             WaveOrIteration: directive.WaveOrIteration,
-            Gains: workspace.CumulativePlusGains.ToList(),
+            Gains: workspace.GetGainsSnapshot(),
             LockedContracts: workspace.LockedContracts,
             CompletedDomains: workspace.CompletedDomains.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
             TotalTablesBuilt: workspace.CurrentSchema.Tables.Count,
@@ -121,40 +124,25 @@ public sealed class PositiveOrchestrator : IPositiveOrchestrator
             return;
         }
 
-        var agent = workspace.Swarm.SpawnAgent(
+        await workspace.Swarm.RunScopedAsync(
             AgentKind.SchemaMutator,
             $"canvas-mutator-iter{directive.WaveOrIteration}",
-            "Mevcut Canvas şemasını L0+L1 bağlamıyla evrimleştir");
-
-        try
-        {
-            var nslPatch = await _canvasEvolution
-                .ExecuteAsync(agent, (workspace, directive), ct)
-                .ConfigureAwait(false);
-
-            if (!string.IsNullOrWhiteSpace(nslPatch))
+            "Mevcut Canvas şemasını L0+L1 bağlamıyla evrimleştir",
+            async agent =>
             {
-                var (merged, notes) = _contextEngine.MergeNslIntoSchema(
-                    workspace.CurrentSchema,
-                    nslPatch,
-                    workspace.TaskInput.Engine,
-                    preserveExistingUuids: true);
-                workspace.CurrentSchema = merged;
-                workspace.AddMergeNotes(notes);
-            }
+                var nslPatch = await _canvasEvolution
+                    .ExecuteAsync(agent, (workspace, directive), ct)
+                    .ConfigureAwait(false);
 
-            workspace.CompletedDomains.Add("canvas_evolution");
-            gains.Add(new PlusGainItem(
-                Id: $"plus-evo-{directive.WaveOrIteration}",
-                Category: "CanvasEvolution",
-                TargetTableOrDomain: "canvas",
-                Summary: $"Canvas evrimi uygulandı ({beforeTables} -> {workspace.CurrentSchema.Tables.Count} tablo).",
-                LocksStructure: true));
-        }
-        finally
-        {
-            workspace.Swarm.RetireAgent(agent.AgentId);
-        }
+                workspace.ApplyNslPatch(_contextEngine, nslPatch);
+                workspace.CompletedDomains.Add("canvas_evolution");
+                gains.Add(new PlusGainItem(
+                    Id: $"plus-evo-{directive.WaveOrIteration}",
+                    Category: "CanvasEvolution",
+                    TargetTableOrDomain: "canvas",
+                    Summary: $"Canvas evrimi uygulandı ({beforeTables} -> {workspace.CurrentSchema.Tables.Count} tablo).",
+                    LocksStructure: true));
+            }).ConfigureAwait(false);
     }
 
     private async Task RunWaveBuildAsync(
@@ -165,42 +153,28 @@ public sealed class PositiveOrchestrator : IPositiveOrchestrator
         List<PlusGainItem> gains,
         CancellationToken ct)
     {
-        var agent = workspace.Swarm.SpawnAgent(
+        await workspace.Swarm.RunScopedAsync(
             AgentKind.DomainArchitect,
             $"architect-wave{wave.WaveIndex}",
-            $"Dalga {wave.WaveIndex} ({wave.Label}) için NSL şema üretimi");
-
-        try
-        {
-            var nslChunk = await _domainArchitect
-                .ExecuteAsync(agent, (workspace, wave), ct)
-                .ConfigureAwait(false);
-
-            if (!string.IsNullOrWhiteSpace(nslChunk))
+            $"Dalga {wave.WaveIndex} ({wave.Label}) için NSL şema üretimi",
+            async agent =>
             {
-                var (merged, notes) = _contextEngine.MergeNslIntoSchema(
-                    workspace.CurrentSchema,
-                    nslChunk,
-                    workspace.TaskInput.Engine,
-                    preserveExistingUuids: true);
-                workspace.CurrentSchema = merged;
-                workspace.AddMergeNotes(notes);
-            }
+                var nslChunk = await _domainArchitect
+                    .ExecuteAsync(agent, (workspace, wave), ct)
+                    .ConfigureAwait(false);
 
-            foreach (var dom in wave.Domains)
-                workspace.CompletedDomains.Add(dom);
+                workspace.ApplyNslPatch(_contextEngine, nslChunk);
 
-            gains.Add(new PlusGainItem(
-                Id: $"plus-wave-{wave.WaveIndex}",
-                Category: "WaveGeneration",
-                TargetTableOrDomain: wave.Label,
-                Summary: $"Dalga {wave.WaveIndex}: +{Math.Max(0, workspace.CurrentSchema.Tables.Count - beforeTables)} tablo, +{Math.Max(0, workspace.CurrentSchema.Relations.Count - beforeRels)} ilişki.",
-                LocksStructure: true));
-        }
-        finally
-        {
-            workspace.Swarm.RetireAgent(agent.AgentId);
-        }
+                foreach (var dom in wave.Domains)
+                    workspace.CompletedDomains.Add(dom);
+
+                gains.Add(new PlusGainItem(
+                    Id: $"plus-wave-{wave.WaveIndex}",
+                    Category: "WaveGeneration",
+                    TargetTableOrDomain: wave.Label,
+                    Summary: $"Dalga {wave.WaveIndex}: +{Math.Max(0, workspace.CurrentSchema.Tables.Count - beforeTables)} tablo, +{Math.Max(0, workspace.CurrentSchema.Relations.Count - beforeRels)} ilişki.",
+                    LocksStructure: true));
+            }).ConfigureAwait(false);
     }
 
     private async Task RunZeroTokenWeaversAsync(
@@ -209,71 +183,59 @@ public sealed class PositiveOrchestrator : IPositiveOrchestrator
         List<PlusGainItem> gains,
         CancellationToken ct)
     {
-        var relAgent = workspace.Swarm.SpawnAgent(
+        await workspace.Swarm.RunScopedAsync(
             AgentKind.RelationWeaver,
             $"rel-weaver-iter{directive.WaveOrIteration}",
-            "0-token yetim FK sütunlarını ilişkilere örme");
-        try
-        {
-            var woven = await _relationWeaver.ExecuteAsync(relAgent, workspace, ct).ConfigureAwait(false);
-            if (woven.Count > 0)
+            "0-token yetim FK sütunlarını ilişkilere örme",
+            async relAgent =>
             {
-                gains.Add(new PlusGainItem(
-                    Id: $"plus-relweave-{directive.WaveOrIteration}",
-                    Category: "RelationWeaving",
-                    TargetTableOrDomain: "relations",
-                    Summary: $"{woven.Count} yetim FK kolonu otomatik ilişkilendirildi.",
-                    LocksStructure: true));
-            }
-        }
-        finally
-        {
-            workspace.Swarm.RetireAgent(relAgent.AgentId);
-        }
+                var woven = await _relationWeaver.ExecuteAsync(relAgent, workspace, ct).ConfigureAwait(false);
+                if (woven.Count > 0)
+                {
+                    gains.Add(new PlusGainItem(
+                        Id: $"plus-relweave-{directive.WaveOrIteration}",
+                        Category: "RelationWeaving",
+                        TargetTableOrDomain: "relations",
+                        Summary: $"{woven.Count} yetim FK kolonu otomatik ilişkilendirildi.",
+                        LocksStructure: true));
+                }
+            }).ConfigureAwait(false);
 
-        var temporalAgent = workspace.Swarm.SpawnAgent(
+        await workspace.Swarm.RunScopedAsync(
             AgentKind.SchemaMutator,
             $"audit-weaver-iter{directive.WaveOrIteration}",
-            "0-token denetim zaman damgası ve soft-delete standardizasyonu");
-        try
-        {
-            var temporalChanges = await _temporalWeaver.ExecuteAsync(temporalAgent, workspace, ct).ConfigureAwait(false);
-            if (temporalChanges.Count > 0)
+            "0-token denetim zaman damgası ve soft-delete standardizasyonu",
+            async temporalAgent =>
             {
-                gains.Add(new PlusGainItem(
-                    Id: $"plus-temporal-{directive.WaveOrIteration}",
-                    Category: "AuditAndTemporal",
-                    TargetTableOrDomain: "schema",
-                    Summary: $"{temporalChanges.Count} zaman damgası/soft-delete iyileştirmesi uygulandı.",
-                    LocksStructure: false));
-            }
-        }
-        finally
-        {
-            workspace.Swarm.RetireAgent(temporalAgent.AgentId);
-        }
+                var temporalChanges = await _temporalWeaver.ExecuteAsync(temporalAgent, workspace, ct).ConfigureAwait(false);
+                if (temporalChanges.Count > 0)
+                {
+                    gains.Add(new PlusGainItem(
+                        Id: $"plus-temporal-{directive.WaveOrIteration}",
+                        Category: "AuditAndTemporal",
+                        TargetTableOrDomain: "schema",
+                        Summary: $"{temporalChanges.Count} zaman damgası/soft-delete iyileştirmesi uygulandı.",
+                        LocksStructure: false));
+                }
+            }).ConfigureAwait(false);
 
-        var repairAgent = workspace.Swarm.SpawnAgent(
+        await workspace.Swarm.RunScopedAsync(
             AgentKind.SchemaMutator,
             $"hygiene-iter{directive.WaveOrIteration}",
-            "0-token yapısal temizlik, bileşik indeks ve FK hizalama");
-        try
-        {
-            var fixes = await _deterministicRepair.ExecuteAsync(repairAgent, workspace, ct).ConfigureAwait(false);
-            if (fixes.Count > 0)
+            "0-token yapısal temizlik, bileşik indeks ve FK hizalama",
+            async repairAgent =>
             {
-                gains.Add(new PlusGainItem(
-                    Id: $"plus-fix-{directive.WaveOrIteration}",
-                    Category: "DeterministicHygiene",
-                    TargetTableOrDomain: "schema",
-                    Summary: $"{fixes.Count} yapısal iyileştirme (0-token) uygulandı.",
-                    LocksStructure: false));
-            }
-        }
-        finally
-        {
-            workspace.Swarm.RetireAgent(repairAgent.AgentId);
-        }
+                var fixes = await _deterministicRepair.ExecuteAsync(repairAgent, workspace, ct).ConfigureAwait(false);
+                if (fixes.Count > 0)
+                {
+                    gains.Add(new PlusGainItem(
+                        Id: $"plus-fix-{directive.WaveOrIteration}",
+                        Category: "DeterministicHygiene",
+                        TargetTableOrDomain: "schema",
+                        Summary: $"{fixes.Count} yapısal iyileştirme (0-token) uygulandı.",
+                        LocksStructure: false));
+                }
+            }).ConfigureAwait(false);
     }
 
     private async Task RunProgrammabilityAsync(
@@ -282,26 +244,22 @@ public sealed class PositiveOrchestrator : IPositiveOrchestrator
         List<PlusGainItem> gains,
         CancellationToken ct)
     {
-        var progAgent = workspace.Swarm.SpawnAgent(
+        await workspace.Swarm.RunScopedAsync(
             AgentKind.ProgrammabilityArchitect,
             $"programmability-arch-iter{directive.WaveOrIteration}",
-            "Motor lehçesine özel Trigger ve Stored Procedure sentezi");
-        try
-        {
-            var res = await _programmability!.ExecuteAsync(progAgent, workspace, ct).ConfigureAwait(false);
-            if (res.SummaryNotes.Count > 0)
+            "Motor lehçesine özel Trigger ve Stored Procedure sentezi",
+            async progAgent =>
             {
-                gains.Add(new PlusGainItem(
-                    Id: $"plus-prog-{directive.WaveOrIteration}",
-                    Category: "Programmability",
-                    TargetTableOrDomain: workspace.TaskInput.Engine.ToString(),
-                    Summary: string.Join(" ", res.SummaryNotes),
-                    LocksStructure: true));
-            }
-        }
-        finally
-        {
-            workspace.Swarm.RetireAgent(progAgent.AgentId);
-        }
+                var res = await _programmability!.ExecuteAsync(progAgent, workspace, ct).ConfigureAwait(false);
+                if (res.SummaryNotes.Count > 0)
+                {
+                    gains.Add(new PlusGainItem(
+                        Id: $"plus-prog-{directive.WaveOrIteration}",
+                        Category: "Programmability",
+                        TargetTableOrDomain: workspace.TaskInput.Engine.ToString(),
+                        Summary: string.Join(" ", res.SummaryNotes),
+                        LocksStructure: true));
+                }
+            }).ConfigureAwait(false);
     }
 }

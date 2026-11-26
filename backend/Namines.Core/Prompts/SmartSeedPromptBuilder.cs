@@ -1,6 +1,6 @@
-using System.Text.Json;
 using Namines.Core.Enums;
 using Namines.Core.Models;
+using Namines.Core.Nsl;
 
 namespace Namines.Core.Prompts;
 
@@ -21,11 +21,11 @@ TEKNİK VE İÇERİKSEL KATILAR:
 
     public static string BuildUserPrompt(DatabaseSchema schema, DatabaseType dbType, string domain, int rowCount)
     {
-        var schemaJson = JsonSerializer.Serialize(schema);
+        var schemaNsl = NslWriter.Write(schema, dbType);
         return $@"Hedef Veritabanı Tipi: {dbType}
 Algılanan Sektör/Domain: {domain}
-Şema Detayları (JSON):
-{schemaJson}
+Şema Detayları (NSL 1.0):
+{schemaNsl}
 
 Her tablo için yaklaşık {rowCount} adet gerçekçi, FK-tutarlı ve Türkiye verilerine uygun test INSERT statement'ları üret.";
     }

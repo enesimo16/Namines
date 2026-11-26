@@ -1,5 +1,5 @@
-using System.Text.Json;
 using Namines.Core.Models;
+using Namines.Core.Nsl;
 
 namespace Namines.Core.Prompts;
 
@@ -17,11 +17,10 @@ The output MUST be plain SQL text.";
 
     public static string BuildUserPrompt(DatabaseSchema schema)
     {
-        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-        var schemaJson = JsonSerializer.Serialize(schema, options);
+        var schemaNsl = NslWriter.Write(schema);
 
-        return $@"Generate mock data for this schema:
-{schemaJson}
+        return $@"Generate mock data for this schema (NSL 1.0):
+{schemaNsl}
 
 Provide exactly 5 INSERT INTO statements per table. Order them so that parent tables are populated before child tables to avoid FK constraint errors.
 Raw SQL string only.";

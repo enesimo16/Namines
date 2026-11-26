@@ -21,6 +21,13 @@ namespace Namines.AI.Infrastructure.Providers;
 internal static class GroqResponseReader
 {
     public static string ReadContentOrThrow(JsonElement root, int maxTokens)
+        => ReadContentOrPartial(root, maxTokens, allowPartial: false, out _);
+
+    public static string ReadContentOrPartial(
+        JsonElement root,
+        int maxTokens,
+        bool allowPartial,
+        out bool isTruncated)
     {
         if (!root.TryGetProperty("choices", out var choices) ||
             choices.ValueKind != JsonValueKind.Array ||
@@ -34,7 +41,8 @@ internal static class GroqResponseReader
             ? fr.GetString()
             : null;
 
-        if (string.Equals(finishReason, "length", StringComparison.OrdinalIgnoreCase))
+        isTruncated = string.Equals(finishReason, "length", StringComparison.OrdinalIgnoreCase);
+        if (isTruncated && !allowPartial)
             throw new AiOutputTruncatedException(maxTokens);
 
         if (first.TryGetProperty("message", out var msg) &&
@@ -49,14 +57,26 @@ internal static class GroqResponseReader
 }
 
 /// <summary>
-/// Tek sorumluluklu, OpenAI-uyumlu HTTP tamamlama + 429 hız-sınırı yeniden deneme +
-/// token kesilme algılama + çoklu sağlayıcı (Groq / DeepSeek / Ollama / Gemini) motoru.
+/// Tek sorumluluklu, OpenAI-uyumlu HTTP tamamlama + 429/5xx yeniden deneme +
+/// sağlayıcı failover + token kesilme algılama + Admin AiToolRoutes yönlendirme motoru.
 /// </summary>
 public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChatClient
 {
     private static readonly Regex RetryBodyRegex = new(
         @"(?:try again in|retry after)\s+(?<val>\d+(?:\.\d+)?)\s*(?<unit>ms|s)?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly HashSet<string> StandardTierFeatureKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "schema_plan",
+        "summary",
+        "impact_explain",
+        "nl_to_sql",
+        "clarify",
+        "dba_audit",
+    };
+
+    private const int MaxTransientRetries = 2;
 
     private readonly HttpClient _http;
     private readonly IConfiguration _config;
@@ -66,6 +86,7 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
     private readonly AiRetryBudget _retryBudget;
     private readonly IHttpContextAccessor? _httpContext;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly IAiRouteResolver? _routeResolver;
 
     public OpenAiCompatibleLlmEngine(
         HttpClient http,
@@ -75,7 +96,8 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
         IAiUsageTracker? usage = null,
         AiRetryBudget? retryBudget = null,
         IHttpContextAccessor? httpContext = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null,
+        IAiRouteResolver? routeResolver = null)
     {
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _config = config ?? throw new ArgumentNullException(nameof(config));
@@ -85,6 +107,7 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
         _retryBudget = retryBudget ?? new AiRetryBudget(AiRetryPolicy.Disabled);
         _httpContext = httpContext;
         _delay = delay ?? Task.Delay;
+        _routeResolver = routeResolver;
     }
 
     public bool IsConfiguredFor(string? providerHint = null)
@@ -94,57 +117,117 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var provider = ResolveProvider(request.ProviderHint);
-        var model = ResolveModel(provider, request.ModelHint);
+        var route = await TryResolveRouteAsync(request.FeatureKey, ct).ConfigureAwait(false);
+        var effectiveProviderHint = !string.IsNullOrWhiteSpace(request.ProviderHint)
+            ? request.ProviderHint
+            : route?.Provider;
+
+        var primaryProvider = ResolveProvider(effectiveProviderHint);
         var settings = ReadHeaderSettings();
-        var desiredMaxTokens = request.MaxOutputTokens ?? settings.MaxTokensValue;
-        var maxTokens = provider.Models.ClampToModelLimit(model, desiredMaxTokens);
+        var effectiveTemperature = route is { Temperature: >= 0 and <= 2.0 } && Math.Abs(request.Temperature - 0.1) < 0.001
+            ? route.Temperature
+            : request.Temperature;
 
-        object userContent;
-        if (request.ImageBytes is { Length: > 0 })
+        Exception? primaryFailure = null;
+        var candidates = BuildProviderCandidates(primaryProvider, request.ProviderHint, route);
+        var defaultTier = ResolveDefaultTier(request.FeatureKey);
+
+        foreach (var candidate in candidates)
         {
-            var mime = string.IsNullOrWhiteSpace(request.ImageMimeType) ? "image/png" : request.ImageMimeType;
-            var dataUrl = $"data:{mime};base64,{Convert.ToBase64String(request.ImageBytes)}";
-            userContent = new object[]
+            if (primaryFailure is not null && !candidate.IsConfigured)
+                continue;
+
+            var isPrimaryCandidate = ReferenceEquals(candidate, primaryProvider);
+            var model = ResolveModelForRequest(candidate, request, route, isPrimaryCandidate, defaultTier);
+            var desiredMaxTokens = request.MaxOutputTokens ?? settings.MaxTokensValue;
+
+            try
             {
-                new { type = "text", text = request.UserPrompt },
-                new { type = "image_url", image_url = new { url = dataUrl } },
-            };
+                return await SendCandidateWithModelFallbackAsync(
+                    candidate, request, model, desiredMaxTokens, effectiveTemperature, defaultTier, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsFailoverEligible(ex, ct))
+            {
+                primaryFailure ??= ex;
+                _logger.LogWarning(
+                    ex,
+                    "AI provider {Provider} failed for feature {Feature}; checking fallback provider.",
+                    candidate.Name,
+                    request.FeatureKey ?? "default");
+            }
         }
-        else
+
+        throw primaryFailure ?? new InvalidOperationException("No AI provider candidates available.");
+    }
+
+    private async Task<LlmResponse> SendCandidateWithModelFallbackAsync(
+        IChatCompletionProvider candidate,
+        LlmRequest request,
+        string initialModel,
+        int desiredMaxTokens,
+        double temperature,
+        NaiModel defaultTier,
+        CancellationToken ct)
+    {
+        var model = initialModel;
+        var maxTokens = candidate.Models.ClampToModelLimit(model, desiredMaxTokens);
+        var payload = BuildCompletionPayload(request, model, temperature, maxTokens);
+
+        JsonDocument doc;
+        try
         {
-            userContent = request.UserPrompt;
+            doc = await SendWithRetryAsync(candidate, payload, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex) when (ShouldRetryWithCatalogDefault(ex, candidate, model, defaultTier, request))
+        {
+            model = candidate.Models.UpstreamModel(defaultTier);
+            maxTokens = candidate.Models.ClampToModelLimit(model, desiredMaxTokens);
+            payload = BuildCompletionPayload(request, model, temperature, maxTokens);
+            _logger.LogWarning(
+                ex,
+                "Model rejected on provider {Provider}; retrying once with catalog default {Model}.",
+                candidate.Name,
+                model);
+            doc = await SendWithRetryAsync(candidate, payload, ct).ConfigureAwait(false);
         }
 
-        var messages = new List<object>
+        using (doc)
         {
-            new { role = "system", content = request.SystemPrompt },
-            new { role = "user", content = userContent },
-        };
+            var root = doc.RootElement;
+            // Token maliyeti yanıt kesilmiş olsa bile kaydedilmeli ki kota kaçırmasın.
+            var (promptTok, completionTok) = ExtractAndRecordUsage(root);
+            var text = GroqResponseReader.ReadContentOrPartial(
+                root, maxTokens, request.AllowPartialOnTruncation, out var isTruncated);
 
-        var payload = new Dictionary<string, object?>
-        {
-            ["model"] = model,
-            ["messages"] = messages,
-            ["temperature"] = request.Temperature,
-            ["max_tokens"] = maxTokens,
-        };
+            return new LlmResponse(
+                Content: text,
+                ModelUsed: model,
+                PromptTokens: promptTok,
+                CompletionTokens: completionTok,
+                IsTruncated: isTruncated);
+        }
+    }
 
-        if (request.JsonResponse)
-            payload["response_format"] = new { type = "json_object" };
+    private static bool ShouldRetryWithCatalogDefault(
+        HttpRequestException ex,
+        IChatCompletionProvider candidate,
+        string attemptedModel,
+        NaiModel defaultTier,
+        LlmRequest request)
+    {
+        if (request.ImageBytes is { Length: > 0 })
+            return false;
 
-        using var doc = await SendWithRetryAsync(provider, payload, ct).ConfigureAwait(false);
-        var root = doc.RootElement;
-        var text = GroqResponseReader.ReadContentOrThrow(root, maxTokens);
+        var fallbackModel = candidate.Models.UpstreamModel(defaultTier);
+        if (string.Equals(attemptedModel, fallbackModel, StringComparison.OrdinalIgnoreCase))
+            return false;
 
-        var (promptTok, completionTok) = ExtractAndRecordUsage(root);
+        if (ex.StatusCode == HttpStatusCode.NotFound)
+            return true;
 
-        return new LlmResponse(
-            Content: text,
-            ModelUsed: model,
-            PromptTokens: promptTok,
-            CompletionTokens: completionTok,
-            IsTruncated: false);
+        return ex.StatusCode == HttpStatusCode.BadRequest &&
+               (ex.Message.Contains("model_not_found", StringComparison.OrdinalIgnoreCase) ||
+                ex.Message.Contains("decommissioned", StringComparison.OrdinalIgnoreCase));
     }
 
     public async Task<AgentChatResponse> CompleteAsync(
@@ -283,6 +366,7 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
     {
         var jsonBody = JsonSerializer.Serialize(payload);
         var endpoint = new Uri(provider.BaseAddress, "chat/completions");
+        var transientAttempt = 0;
 
         while (true)
         {
@@ -296,37 +380,76 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
             // Sağlayıcı API anahtarını header'a yazar; yapılandırılmamışsa AiNotConfiguredException fırlatır.
             provider.Authenticate(req);
 
-            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-
-            if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+            HttpResponseMessage resp;
+            string body;
+            try
             {
-                var hasHint = ParseRetryAfter(resp, body, out var requested);
-                if (!hasHint) requested = TimeSpan.FromMinutes(5);
+                resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is null && transientAttempt < MaxTransientRetries)
+            {
+                transientAttempt++;
+                var backoff = TimeSpan.FromMilliseconds(250 * (1 << (transientAttempt - 1)));
+                _logger.LogWarning(
+                    ex,
+                    "Transient HTTP error calling provider {Provider}; retry {Attempt}/{Max} in {WaitMs}ms.",
+                    provider.Name,
+                    transientAttempt,
+                    MaxTransientRetries,
+                    backoff.TotalMilliseconds);
+                await _delay(backoff, ct).ConfigureAwait(false);
+                continue;
+            }
 
-                if (_retryBudget.Policy.TryNextDelay(requested, out var granted))
+            using (resp)
+            {
+                if (resp.StatusCode == HttpStatusCode.TooManyRequests)
                 {
+                    var hasHint = ParseRetryAfter(resp, body, out var requested);
+                    if (!hasHint) requested = TimeSpan.FromMinutes(5);
+
+                    if (_retryBudget.Policy.TryNextDelay(requested, out var granted))
+                    {
+                        _logger.LogWarning(
+                            "Provider {Provider} returned 429; waiting {WaitMs}ms before retry.",
+                            provider.Name,
+                            granted.TotalMilliseconds);
+                        await _delay(granted, ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    var sec = ((int)Math.Ceiling(requested.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+                    throw new AiRateLimitException(sec, body);
+                }
+
+                var statusInt = (int)resp.StatusCode;
+                if ((statusInt >= 500 || resp.StatusCode == HttpStatusCode.RequestTimeout) &&
+                    transientAttempt < MaxTransientRetries)
+                {
+                    transientAttempt++;
+                    var backoff = TimeSpan.FromMilliseconds(250 * (1 << (transientAttempt - 1)));
                     _logger.LogWarning(
-                        "Provider {Provider} returned 429; waiting {WaitMs}ms before retry.",
+                        "Provider {Provider} returned transient HTTP {Status}; retry {Attempt}/{Max} in {WaitMs}ms.",
                         provider.Name,
-                        granted.TotalMilliseconds);
-                    await _delay(granted, ct).ConfigureAwait(false);
+                        statusInt,
+                        transientAttempt,
+                        MaxTransientRetries,
+                        backoff.TotalMilliseconds);
+                    await _delay(backoff, ct).ConfigureAwait(false);
                     continue;
                 }
 
-                var sec = ((int)Math.Ceiling(requested.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
-                throw new AiRateLimitException(sec, body);
-            }
+                if (!resp.IsSuccessStatusCode)
+                {
+                    throw new HttpRequestException(
+                        $"AI provider '{provider.Name}' failed with {statusInt}: {Truncate(body, 500)}",
+                        null,
+                        resp.StatusCode);
+                }
 
-            if (!resp.IsSuccessStatusCode)
-            {
-                throw new HttpRequestException(
-                    $"AI provider '{provider.Name}' failed with {(int)resp.StatusCode}: {Truncate(body, 500)}",
-                    null,
-                    resp.StatusCode);
+                return JsonDocument.Parse(body);
             }
-
-            return JsonDocument.Parse(body);
         }
     }
 
@@ -347,22 +470,181 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
         return (promptTok, completionTok);
     }
 
+    private async Task<ResolvedAiRoute?> TryResolveRouteAsync(string? featureKey, CancellationToken ct)
+    {
+        if (_routeResolver is null || string.IsNullOrWhiteSpace(featureKey))
+            return null;
+
+        try
+        {
+            return await _routeResolver.ResolveAsync(featureKey, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "AiToolRoute lookup failed for feature {Feature}; using default routing.", featureKey);
+            return null;
+        }
+    }
+
+    private IReadOnlyList<IChatCompletionProvider> BuildProviderCandidates(
+        IChatCompletionProvider primary,
+        string? explicitProviderHint,
+        ResolvedAiRoute? route)
+    {
+        var list = new List<IChatCompletionProvider> { primary };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { primary.Name };
+
+        void TryAddByName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || seen.Contains(name)) return;
+            var resolved = ResolveProvider(name);
+            if (seen.Add(resolved.Name) && resolved.IsConfigured)
+                list.Add(resolved);
+        }
+
+        if (!string.IsNullOrWhiteSpace(route?.FallbackProvider))
+            TryAddByName(route.FallbackProvider);
+
+        // Kullanıcı tek bir sağlayıcıyı zorlamadıysa diğer yapılandırılmış yerleşik sağlayıcılara düşebiliriz.
+        if (string.IsNullOrWhiteSpace(explicitProviderHint))
+        {
+            TryAddByName("deepseek");
+            TryAddByName("groq");
+            TryAddByName("ollama");
+        }
+
+        return list;
+    }
+
+    private static bool IsFailoverEligible(Exception ex, CancellationToken ct)
+    {
+        if (ex is OperationCanceledException && ct.IsCancellationRequested)
+            return false;
+
+        if (ex is AiRateLimitException || ex is TimeoutException)
+            return true;
+
+        if (ex is HttpRequestException httpEx)
+        {
+            return httpEx.StatusCode is null
+                or HttpStatusCode.TooManyRequests
+                or HttpStatusCode.RequestTimeout
+                or HttpStatusCode.NotFound
+                || (int)httpEx.StatusCode >= 500;
+        }
+
+        return false;
+    }
+
+    private static Dictionary<string, object?> BuildCompletionPayload(
+        LlmRequest request,
+        string model,
+        double temperature,
+        int maxTokens)
+    {
+        object userContent;
+        if (request.ImageBytes is { Length: > 0 })
+        {
+            var mime = string.IsNullOrWhiteSpace(request.ImageMimeType) ? "image/png" : request.ImageMimeType;
+            var dataUrl = $"data:{mime};base64,{Convert.ToBase64String(request.ImageBytes)}";
+            userContent = new object[]
+            {
+                new { type = "text", text = request.UserPrompt },
+                new { type = "image_url", image_url = new { url = dataUrl } },
+            };
+        }
+        else
+        {
+            userContent = request.UserPrompt;
+        }
+
+        var messages = new List<object>
+        {
+            new { role = "system", content = request.SystemPrompt },
+            new { role = "user", content = userContent },
+        };
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["model"] = model,
+            ["messages"] = messages,
+            ["temperature"] = temperature,
+            ["max_tokens"] = maxTokens,
+        };
+
+        if (request.JsonResponse)
+            payload["response_format"] = new { type = "json_object" };
+
+        return payload;
+    }
+
+    private static NaiModel ResolveDefaultTier(string? featureKey)
+        => !string.IsNullOrWhiteSpace(featureKey) && StandardTierFeatureKeys.Contains(featureKey)
+            ? NaiModel.Standard
+            : NaiModel.Pro;
+
+    private string ResolveModelForRequest(
+        IChatCompletionProvider provider,
+        LlmRequest request,
+        ResolvedAiRoute? route,
+        bool isPrimaryCandidate,
+        NaiModel defaultTier)
+    {
+        var routeMatchesProvider = route is not null &&
+                                   string.Equals(provider.Name, route.Provider, StringComparison.OrdinalIgnoreCase);
+
+        // Yedek (failover) sağlayıcıya birincil sağlayıcının ham upstream model adı sızdırılmaz.
+        string? effectiveHint = null;
+        if (!string.IsNullOrWhiteSpace(request.ModelHint))
+        {
+            if (IsTierName(request.ModelHint) || isPrimaryCandidate)
+                effectiveHint = request.ModelHint;
+        }
+        else if (routeMatchesProvider && !string.IsNullOrWhiteSpace(route?.ModelName))
+        {
+            effectiveHint = route.ModelName;
+        }
+
+        if (request.ImageBytes is { Length: > 0 })
+        {
+            if (!string.IsNullOrWhiteSpace(effectiveHint) && !IsTierName(effectiveHint))
+                return effectiveHint.Trim();
+
+            var configuredVision = _config["Ai:VisionModel"]?.Trim();
+            if (!string.IsNullOrWhiteSpace(configuredVision))
+                return configuredVision;
+
+            if (string.Equals(provider.Name, "groq", StringComparison.OrdinalIgnoreCase))
+                return "meta-llama/llama-4-scout-17b-16e-instruct";
+
+            return provider.Models.UpstreamModel(NaiModel.Pro);
+        }
+
+        if (!string.IsNullOrWhiteSpace(effectiveHint))
+            return ResolveModel(provider, effectiveHint);
+
+        return provider.Models.UpstreamModel(defaultTier);
+    }
+
     private IChatCompletionProvider ResolveProvider(string? providerHint)
     {
         if (string.IsNullOrWhiteSpace(providerHint))
             return _defaultProvider;
 
-        var hint = providerHint.Trim().ToLowerInvariant();
+        var hint = providerHint.Trim();
         if (string.Equals(hint, _defaultProvider.Name, StringComparison.OrdinalIgnoreCase))
             return _defaultProvider;
 
-        return hint switch
-        {
-            "ollama" => new OllamaChatCompletionProvider(_config),
-            "deepseek" => new DeepSeekChatCompletionProvider(_config),
-            "groq" => new GroqChatCompletionProvider(_config),
-            _ => _defaultProvider,
-        };
+        return ChatCompletionProviderFactory.CreateForName(hint, _config, _logger);
+    }
+
+    private static bool IsTierName(string hint)
+    {
+        var trimmed = hint.Trim();
+        return trimmed.StartsWith("nai", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "flash", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "standard", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "pro", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string ResolveModel(IChatCompletionProvider provider, string? modelHint)
@@ -371,10 +653,7 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
             return provider.Models.UpstreamModel(NaiModel.Pro);
 
         var trimmed = modelHint.Trim();
-        if (trimmed.StartsWith("nai", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(trimmed, "flash", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(trimmed, "standard", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(trimmed, "pro", StringComparison.OrdinalIgnoreCase))
+        if (IsTierName(trimmed))
         {
             var tier = NaiCatalog.Resolve(trimmed);
             return provider.Models.UpstreamModel(tier);

@@ -1,6 +1,5 @@
 using Namines.Core.Enums;
 using Namines.Core.Models;
-using System.Text.Json;
 
 namespace Namines.Core.Prompts;
 
@@ -93,31 +92,14 @@ TypeError veya boş ekran oluşur. Göstermeden ÖNCE dönüştürün:
     public static string BuildUserPrompt(DatabaseSchema schema, DatabaseType dbType)
     {
         var connectionString = GetConnectionString(dbType);
-        
-        // Resolve relations to name-based info for the AI
-        var resolvedRelations = schema.Relations.Select(r => {
-            var sourceTable = schema.Tables.FirstOrDefault(t => t.Id == r.SourceTableId)?.Name;
-            var sourceCol = schema.Tables.FirstOrDefault(t => t.Id == r.SourceTableId)?.Columns.FirstOrDefault(c => c.Id == r.SourceColumnId)?.Name;
-            var targetTable = schema.Tables.FirstOrDefault(t => t.Id == r.TargetTableId)?.Name;
-            var targetCol = schema.Tables.FirstOrDefault(t => t.Id == r.TargetTableId)?.Columns.FirstOrDefault(c => c.Id == r.TargetColumnId)?.Name;
-            return new { Type = r.Type, SourceTable = sourceTable, SourceColumn = sourceCol, TargetTable = targetTable, TargetColumn = targetCol };
-        }).ToList();
-
-        var schemaJson = JsonSerializer.Serialize(new {
-            ProjectName = schema.Name,
-            Tables = schema.Tables.Select(t => new {
-                t.Name,
-                Columns = t.Columns.Select(c => new { c.Name, c.Type, IsPrimaryKey = c.IsPK, IsForeignKey = c.IsFK })
-            }),
-            Relations = resolvedRelations
-        }, new JsonSerializerOptions { WriteIndented = true });
+        var compactNsl = Nsl.NslWriter.Write(schema, dbType);
 
         return $@"Proje: {schema.Name}
 Hedef DB: {dbType}
 Bağlantı Adresi: {connectionString}
 
-Veritabanı Yapısı (JSON):
-{schemaJson}
+Veritabanı Yapısı (NSL 1.0):
+{compactNsl}
 
 Lütfen yukarıdaki şemayı temel alarak, tüm tabloları yönetebilen, ilişkileri destekleyen ve dashboard içeren tam kapsamlı 'app.py' dosyasını üret.";
     }

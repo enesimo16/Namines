@@ -128,7 +128,8 @@ public sealed record AiAdvancedSettings
     /// Bozuk/eksik ayarlar tam kapasiteye (65.536) düşer.
     /// </summary>
     public int MaxTokensValue =>
-        int.TryParse(MaxTokens, out var m) && m >= 256 && m <= 65_536 ? m : 65_536;
+        int.TryParse(MaxTokens, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var m) && m >= 256 && m <= 65_536 ? m : 65_536;
 
     /// <summary>
     /// Çıktı token tavanı — eski yapay plan kırpmaları (Free=6000, Pro=16000)
@@ -151,14 +152,14 @@ public sealed record AiAdvancedSettings
     /// </summary>
     public string ToSchemaPromptContext()
     {
-        var naming = NamingConvention switch
+        var naming = (NamingConvention ?? string.Empty).Trim().ToLowerInvariant() switch
         {
-            "PascalCase" => "PascalCase (e.g. OrderItem, CreatedAt)",
-            "camelCase" => "camelCase (e.g. orderItem, createdAt)",
+            "pascalcase" => "PascalCase (e.g. OrderItem, CreatedAt)",
+            "camelcase" => "camelCase (e.g. orderItem, createdAt)",
             _ => "snake_case (e.g. order_item, created_at)",
         };
 
-        var fk = FkAction switch
+        var fk = (FkAction ?? string.Empty).Trim().ToLowerInvariant() switch
         {
             "cascade" => "CASCADE",
             "set_null" => "SET NULL",
@@ -176,9 +177,9 @@ public sealed record AiAdvancedSettings
         else
             lines.Add("- Do not add indexes unless they are explicitly required.");
 
-        if (PromptStyle == "minimalist")
+        if (string.Equals(PromptStyle, "minimalist", StringComparison.OrdinalIgnoreCase))
             lines.Add("- Keep the schema compact: no optional convenience columns.");
-        else if (PromptStyle == "documented")
+        else if (string.Equals(PromptStyle, "documented", StringComparison.OrdinalIgnoreCase))
             lines.Add("- Prefer explicit, self-describing column names over short ones.");
 
         return string.Join("\n", lines);

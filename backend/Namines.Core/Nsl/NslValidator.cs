@@ -96,10 +96,11 @@ public static class NslValidator
                         $"'{column.Name}' is a reserved word in SQL and must be quoted in every query.",
                         table.Name, column.Name, true));
 
-                // NSL009 — ad uzunluğu
-                if (column.Name.Length > limit)
+                // NSL009 — ad uzunluğu (UTF-8 bayt bazlı)
+                var colBytes = string.IsNullOrEmpty(column.Name) ? 0 : System.Text.Encoding.UTF8.GetByteCount(column.Name);
+                if (colBytes > limit)
                     findings.Add(new("NSL009", "error",
-                        $"Column name is {column.Name.Length} characters; {engine} allows {limit}.",
+                        $"Column name is {colBytes} bytes; {engine} allows {limit}.",
                         table.Name, column.Name, true));
 
                 var kind = column.Type?.Trim().ToUpperInvariant() ?? string.Empty;
@@ -124,9 +125,10 @@ public static class NslValidator
                         table.Name, column.Name, true));
             }
 
-            if (table.Name.Length > limit)
+            var tableBytes = string.IsNullOrEmpty(table.Name) ? 0 : System.Text.Encoding.UTF8.GetByteCount(table.Name);
+            if (tableBytes > limit)
                 findings.Add(new("NSL009", "error",
-                    $"Table name is {table.Name.Length} characters; {engine} allows {limit}.",
+                    $"Table name is {tableBytes} bytes; {engine} allows {limit}.",
                     table.Name, AutoFixable: true));
 
             if (Reserved.Contains(table.Name))
@@ -134,12 +136,14 @@ public static class NslValidator
                     $"'{table.Name}' is a reserved word in SQL and must be quoted in every query.",
                     table.Name, AutoFixable: true));
 
-            // NSL011 — yinelenen index
+            // NSL011 — yinelenen index (kısmi Where koşulu ve Unique/Desc bayrakları farklıysa çakışmaz)
             var signatures = new HashSet<string>(StringComparer.Ordinal);
             foreach (var index in table.Indexes)
             {
-                var signature = string.Join(",", index.Columns.Select(c => c.ColumnId));
-                if (signature.Length > 0 && !signatures.Add(signature))
+                var colsSig = string.Join(",", index.Columns.Select(c => $"{c.ColumnId}:{(c.Descending ? "d" : "a")}"));
+                var whereSig = (index.Where ?? string.Empty).Trim();
+                var signature = $"{colsSig}|u:{index.IsUnique}|w:{whereSig}";
+                if (index.Columns.Count > 0 && !signatures.Add(signature))
                     findings.Add(new("NSL011", "warning",
                         "Two indexes cover the same columns; the duplicate costs writes and storage for nothing.",
                         table.Name, AutoFixable: true));
@@ -248,8 +252,9 @@ public static class NslValidator
                     $"Foreign key type '{fromColumn.Type}' does not match '{to.Name}.{toColumn.Name}' " +
                     $"('{toColumn.Type}').", from.Name, fromColumn.Name, true));
 
-            // NSL005 — hedef PK veya UNIQUE olmalı
-            var targetIsUnique = toColumn.IsPK ||
+            // NSL005 — hedef tekil PK veya tek-kolon UNIQUE olmalı (bileşik PK'nın tek parçası olamaz!)
+            var targetPkCount = to.Columns.Count(c => c.IsPK);
+            var targetIsUnique = (toColumn.IsPK && targetPkCount == 1) ||
                 to.Uniques.Any(u => u.ColumnIds.Count == 1 && u.ColumnIds[0] == toColumn.Id) ||
                 to.Indexes.Any(i => i.IsUnique && i.Columns.Count == 1 && i.Columns[0].ColumnId == toColumn.Id);
 

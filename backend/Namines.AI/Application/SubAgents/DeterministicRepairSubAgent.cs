@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Namines.AI.Domain;
@@ -11,11 +12,21 @@ using Namines.Core.Models;
 namespace Namines.AI.Application;
 
 /// <summary>
-/// Sıfır LLM token maliyetiyle yapısal, tip, index, cascade ve motor tutarsızlıklarını
+/// Sıfır LLM token maliyetiyle yapısal, tip, index, cascade, RLS ve motor tutarsızlıklarını
 /// şema üzerinde deterministik olarak onaran alt-ajan.
 /// </summary>
 public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspace, IReadOnlyList<string>>
 {
+    private static readonly string[] MonetaryHints =
+    {
+        "price", "amount", "total", "balance", "salary", "cost", "fee", "tutar", "fiyat",
+    };
+
+    private static readonly string[] TenantRootTableNames =
+    {
+        "tenants", "organizations", "workspaces", "companies",
+    };
+
     public AgentKind Kind => AgentKind.SchemaMutator;
 
     public Task<IReadOnlyList<string>> ExecuteAsync(
@@ -26,10 +37,11 @@ public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspa
         var schema = workspace.CurrentSchema;
         var engine = workspace.TaskInput.Engine;
         var fixes = new List<string>();
+        var idLimit = ResolveNameLimit(engine);
 
-        var tableById = schema.Tables.ToDictionary(t => t.Id, StringComparer.OrdinalIgnoreCase);
+        // 0. NSL001: Aynı ada sahip yinelenen tabloları ve ID'si boş tabloları önce normalize et.
+        DeduplicateTables(schema, fixes);
 
-        // 1. Eksik PK ve boyutsuz VARCHAR/DECIMAL onarımı + kimlik güvenliği
         foreach (var table in schema.Tables)
         {
             if (string.IsNullOrWhiteSpace(table.Id))
@@ -37,6 +49,29 @@ public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspa
 
             if (string.IsNullOrWhiteSpace(table.StableUuid))
                 table.StableUuid = SchemaIdentity.ForTable(table.Name);
+        }
+
+        // Kimlik normalizasyonundan SONRA güvenli sözlüğü kur.
+        var tableById = new Dictionary<string, SchemaTable>(StringComparer.OrdinalIgnoreCase);
+        var tableByName = new Dictionary<string, SchemaTable>(StringComparer.OrdinalIgnoreCase);
+        foreach (var table in schema.Tables)
+        {
+            tableById[table.Id] = table;
+            tableByName[table.Name] = table;
+        }
+
+        // 1. Yinelenen kolonlar (NSL002), eksik PK (NSL003), uzunluk sınırı (NSL009),
+        //    yinelenen indeks (NSL011), finansal tip (NSL014), SQLite generated PK (NSL024).
+        foreach (var table in schema.Tables)
+        {
+            if (!string.IsNullOrEmpty(table.Name) && Encoding.UTF8.GetByteCount(table.Name) > idLimit)
+            {
+                table.Name = TruncateUtf8Identifier(table.Name, idLimit);
+                tableByName[table.Name] = table;
+                fixes.Add($"{table.Name}: tanımlayıcı adı {engine} sınırı ({idLimit} bayt) içine kısaltıldı.");
+            }
+
+            DeduplicateColumns(table, schema.Relations, fixes);
 
             if (!table.Columns.Any(c => c.IsPK))
             {
@@ -57,10 +92,22 @@ public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspa
                 if (string.IsNullOrWhiteSpace(col.Id))
                     col.Id = $"{table.Id}_{SchemaIdConvention.Normalize(col.Name)}";
 
+                if (!string.IsNullOrEmpty(col.Name) && Encoding.UTF8.GetByteCount(col.Name) > idLimit)
+                {
+                    col.Name = TruncateUtf8Identifier(col.Name, idLimit);
+                    fixes.Add($"{table.Name}.{col.Name}: kolon adı {engine} sınırı ({idLimit} bayt) içine kısaltıldı.");
+                }
+
                 if (col.IsPK && col.IsNullable)
                 {
                     col.IsNullable = false;
                     fixes.Add($"{table.Name}.{col.Name}: PK kolonu NOT NULL yapıldı.");
+                }
+
+                if (engine == DatabaseType.SQLite && col.IsPK && !string.IsNullOrWhiteSpace(col.Generated))
+                {
+                    col.Generated = null;
+                    fixes.Add($"{table.Name}.{col.Name}: SQLite generated PK kısıtı nedeniyle generated ifadesi temizlendi.");
                 }
 
                 var upperType = (col.Type ?? string.Empty).Trim().ToUpperInvariant();
@@ -74,13 +121,9 @@ public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspa
                     fixes.Add($"{table.Name}.{col.Name}: boyutsuz {upperType} -> {upperType}({col.Length}) sabitlendi.");
                 }
 
-                // Finansal doğruluk: para/tutar/bakiye alanlarında kayan nokta yerine DECIMAL(19,4) kullan.
+                // Finansal doğruluk (NSL014): para/tutar/bakiye alanlarında kayan nokta yerine DECIMAL(19,4) kullan.
                 if (upperType is "FLOAT" or "DOUBLE" or "REAL" &&
-                    (col.Name.Contains("price", StringComparison.OrdinalIgnoreCase) ||
-                     col.Name.Contains("amount", StringComparison.OrdinalIgnoreCase) ||
-                     col.Name.Contains("balance", StringComparison.OrdinalIgnoreCase) ||
-                     col.Name.Contains("total", StringComparison.OrdinalIgnoreCase) ||
-                     col.Name.Contains("salary", StringComparison.OrdinalIgnoreCase)))
+                    MonetaryHints.Any(h => col.Name.Contains(h, StringComparison.OrdinalIgnoreCase)))
                 {
                     col.Type = "DECIMAL";
                     col.Length = 19;
@@ -98,6 +141,8 @@ public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspa
                     fixes.Add($"{table.Name}: ham 'password' kolonu 'password_hash' VARCHAR(255) olarak sertleştirildi.");
                 }
             }
+
+            DeduplicateIndexes(table, fixes);
         }
 
         // 2. FK tip hizalama (NSL004) ve eksik FK index ekleme (NSL010)
@@ -114,40 +159,24 @@ public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspa
 
             srcCol.IsFK = true;
 
-            if (!string.Equals(srcCol.Type, dstCol.Type, StringComparison.OrdinalIgnoreCase) ||
-                srcCol.Length != dstCol.Length ||
-                srcCol.Scale != dstCol.Scale)
-            {
-                srcCol.Type = dstCol.Type;
-                srcCol.Length = dstCol.Length;
-                srcCol.Scale = dstCol.Scale;
+            if (SchemaRulePredicates.AlignColumnTypeToTarget(srcCol, dstCol))
                 fixes.Add($"{srcTable.Name}.{srcCol.Name}: FK tipi hedef {dstTable.Name}.{dstCol.Name} ile eşitlendi.");
-            }
 
-            var hasIndex = srcTable.Indexes.Any(idx =>
-                idx.Columns.Count > 0 &&
-                string.Equals(idx.Columns[0].ColumnId, srcCol.Id, StringComparison.OrdinalIgnoreCase));
-
-            if (!hasIndex && !srcCol.IsPK)
-            {
-                srcTable.Indexes.Add(new SchemaIndex
-                {
-                    Id = Guid.NewGuid().ToString(),
-                    Name = $"idx_{SchemaIdConvention.Normalize(srcTable.Name)}_{SchemaIdConvention.Normalize(srcCol.Name)}",
-                    Columns = new List<SchemaIndexColumn>
-                    {
-                        new() { ColumnId = srcCol.Id, Descending = false },
-                    },
-                });
+            if (SchemaRulePredicates.EnsureColumnIndex(srcTable, srcCol))
                 fixes.Add($"{srcTable.Name}.{srcCol.Name}: eksik FK indeksi eklendi.");
-            }
         }
 
         // 3. Çoklu cascade yolları veya cascade döngülerini MSSQL / motor güvenliği için NO ACTION'a düşür.
         var cascadeIssues = FkCascadeAnalyzer.Analyze(schema, engine);
         if (cascadeIssues.Count > 0)
         {
-            var relById = schema.Relations.ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
+            var relById = new Dictionary<string, SchemaRelation>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in schema.Relations)
+            {
+                if (!string.IsNullOrWhiteSpace(r.Id))
+                    relById[r.Id] = r;
+            }
+
             foreach (var issue in cascadeIssues)
             {
                 if (!string.IsNullOrWhiteSpace(issue.RelationId) &&
@@ -177,48 +206,42 @@ public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspa
             }
         }
 
-        // 4. Köprü tablo tekil kısıt, polimorfik indeks ve zaman aralığı CHECK kısıtlarını 0-token ekle.
-        RepairCompositeIndexesAndChecks(schema, fixes);
+        // 4. Köprü tablo tekil kısıt, polimorfik indeks, zaman aralığı CHECK, kiracı indeks ve PG RLS onarımı.
+        RepairCompositeIndexesChecksAndTenantRls(schema, workspace.TaskInput.Prompt, engine, fixes);
 
-        // 5. Motor uyumsuz trigger/SP etiketlerini ve TableId referanslarını hedef motora hizala.
-        var tableByName = schema.Tables.ToDictionary(t => t.Name, StringComparer.OrdinalIgnoreCase);
-        foreach (var trig in schema.Triggers)
+        // 5. Trigger TableId eşleme / yetim temizliği ve Timing/Event normalizasyonu.
+        //    ÖNEMLİ: TargetEngine körlemesine üzerine YAZILMAZ; uyumsuz motorlar NSL024/PROG üzerinden
+        //    ProgrammabilityArchitectSubAgent tarafından hedef SQL lehçesine çevrilir.
+        for (var i = schema.Triggers.Count - 1; i >= 0; i--)
         {
-            if (trig.TargetEngine != engine)
+            var trig = schema.Triggers[i];
+            if (!tableById.ContainsKey(trig.TableId))
             {
-                trig.TargetEngine = engine;
-                fixes.Add($"Trigger {trig.Id}: TargetEngine {engine} ile hizalandı.");
+                if (!string.IsNullOrWhiteSpace(trig.TableId) &&
+                    tableByName.TryGetValue(trig.TableId, out var matchedTable))
+                {
+                    trig.TableId = matchedTable.Id;
+                    fixes.Add($"Trigger {trig.Id}: TableId '{matchedTable.Name}' -> '{matchedTable.Id}' olarak hizalandı.");
+                }
+                else
+                {
+                    fixes.Add($"Trigger {trig.Id}: var olmayan tablo ('{trig.TableId}') referansı temizlendi.");
+                    schema.Triggers.RemoveAt(i);
+                    continue;
+                }
             }
 
-            if (!tableById.ContainsKey(trig.TableId) &&
-                !string.IsNullOrWhiteSpace(trig.TableId) &&
-                tableByName.TryGetValue(trig.TableId, out var matchedTable))
+            if (!SchemaRulePredicates.IsValidTriggerTiming(trig.Timing))
             {
-                trig.TableId = matchedTable.Id;
-                fixes.Add($"Trigger {trig.Id}: TableId '{matchedTable.Name}' -> '{matchedTable.Id}' olarak hizalandı.");
+                trig.Timing = SchemaRulePredicates.NormalizeTriggerTiming(trig.Timing);
+                fixes.Add($"Trigger {trig.Id}: Timing '{trig.Timing}' olarak normalize edildi.");
             }
 
-            if (!string.Equals(trig.Timing, "Before", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(trig.Timing, "After", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(trig.Timing, "InsteadOf", StringComparison.OrdinalIgnoreCase))
+            if (!SchemaRulePredicates.IsValidTriggerEvent(trig.Event))
             {
-                trig.Timing = "After";
-                fixes.Add($"Trigger {trig.Id}: Timing varsayılan 'After' olarak normalize edildi.");
+                trig.Event = SchemaRulePredicates.NormalizeTriggerEvent(trig.Event);
+                fixes.Add($"Trigger {trig.Id}: Event '{trig.Event}' olarak normalize edildi.");
             }
-
-            if (!string.Equals(trig.Event, "Insert", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(trig.Event, "Update", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(trig.Event, "Delete", StringComparison.OrdinalIgnoreCase))
-            {
-                trig.Event = "Insert";
-                fixes.Add($"Trigger {trig.Id}: Event varsayılan 'Insert' olarak normalize edildi.");
-            }
-        }
-
-        foreach (var sp in schema.StoredProcedures.Where(p => p.TargetEngine != engine))
-        {
-            sp.TargetEngine = engine;
-            fixes.Add($"StoredProcedure {sp.Name}: TargetEngine {engine} ile hizalandı.");
         }
 
         if (fixes.Count > 0)
@@ -233,103 +256,210 @@ public sealed class DeterministicRepairSubAgent : ISubAgent<OrchestrationWorkspa
         return Task.FromResult<IReadOnlyList<string>>(fixes);
     }
 
-    private static void RepairCompositeIndexesAndChecks(DatabaseSchema schema, List<string> fixes)
+    private static void RepairCompositeIndexesChecksAndTenantRls(
+        DatabaseSchema schema,
+        string? prompt,
+        DatabaseType engine,
+        List<string> fixes)
     {
+        var hasTenantRoot = schema.Tables.Any(t =>
+            TenantRootTableNames.Contains(t.Name, StringComparer.OrdinalIgnoreCase));
+        var scopedCount = schema.Tables.Count(t => SchemaRulePredicates.FindTenantColumn(t) is not null);
+        var isMultiTenant = hasTenantRoot ||
+                            scopedCount >= 2 ||
+                            (prompt?.Contains("multi-tenant", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                            (prompt?.Contains("multitenant", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                            (prompt?.Contains("çok kiracılı", StringComparison.OrdinalIgnoreCase) ?? false);
+
         foreach (var table in schema.Tables)
         {
-            // Köprü tablo bileşik tekil kısıtı
-            var fkCols = table.Columns.Where(c => c.IsFK).ToList();
-            var pkCols = table.Columns.Where(c => c.IsPK).ToList();
-            if (fkCols.Count >= 2 && table.Columns.Count <= 5 && pkCols.Count < 2)
+            var uncoveredFks = SchemaRulePredicates.FindUncoveredJunctionFks(table);
+            if (uncoveredFks.Count > 0)
             {
-                var fkIds = fkCols.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var covered = table.Uniques.Any(u => fkIds.All(id => u.ColumnIds.Contains(id, StringComparer.OrdinalIgnoreCase))) ||
-                              table.Indexes.Any(ix => ix.IsUnique && fkIds.All(id => ix.Columns.Any(c => string.Equals(c.ColumnId, id, StringComparison.OrdinalIgnoreCase))));
-                if (!covered)
+                table.Indexes.Add(new SchemaIndex
                 {
-                    table.Indexes.Add(new SchemaIndex
-                    {
-                        Id = $"uq_{SchemaIdConvention.Normalize(table.Name)}_pair",
-                        Name = $"uq_{SchemaIdConvention.Normalize(table.Name)}_pair",
-                        IsUnique = true,
-                        Columns = fkCols.Select(c => new SchemaIndexColumn { ColumnId = c.Id }).ToList(),
-                    });
-                    fixes.Add($"{table.Name}: köprü tablo için bileşik UNIQUE indeks eklendi.");
-                }
+                    Id = $"uq_{SchemaIdConvention.Normalize(table.Name)}_pair",
+                    Name = $"uq_{SchemaIdConvention.Normalize(table.Name)}_pair",
+                    IsUnique = true,
+                    Columns = uncoveredFks.Select(c => new SchemaIndexColumn { ColumnId = c.Id }).ToList(),
+                });
+                fixes.Add($"{table.Name}: köprü tablo için bileşik UNIQUE indeks eklendi.");
             }
 
-            // Polimorfik (_type, _id) bileşik indeksi
-            foreach (var typeCol in table.Columns.Where(c => c.Name.EndsWith("_type", StringComparison.OrdinalIgnoreCase)))
+            foreach (var (typeCol, idCol, prefix) in SchemaRulePredicates.FindUnindexedPolymorphicPairs(table))
             {
-                var prefix = typeCol.Name[..^5];
-                var idCol = table.Columns.FirstOrDefault(c => string.Equals(c.Name, $"{prefix}_id", StringComparison.OrdinalIgnoreCase));
-                if (idCol is null) continue;
-
-                var hasComposite = table.Indexes.Any(ix =>
-                    ix.Columns.Count >= 2 &&
-                    string.Equals(ix.Columns[0].ColumnId, typeCol.Id, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(ix.Columns[1].ColumnId, idCol.Id, StringComparison.OrdinalIgnoreCase));
-                if (!hasComposite)
+                table.Indexes.Add(new SchemaIndex
                 {
-                    table.Indexes.Add(new SchemaIndex
+                    Id = $"idx_{SchemaIdConvention.Normalize(table.Name)}_{SchemaIdConvention.Normalize(prefix)}_poly",
+                    Name = $"idx_{SchemaIdConvention.Normalize(table.Name)}_{SchemaIdConvention.Normalize(prefix)}_poly",
+                    Columns = new List<SchemaIndexColumn>
                     {
-                        Id = $"idx_{SchemaIdConvention.Normalize(table.Name)}_{SchemaIdConvention.Normalize(prefix)}_poly",
-                        Name = $"idx_{SchemaIdConvention.Normalize(table.Name)}_{SchemaIdConvention.Normalize(prefix)}_poly",
-                        Columns = new List<SchemaIndexColumn>
-                        {
-                            new() { ColumnId = typeCol.Id },
-                            new() { ColumnId = idCol.Id },
-                        },
-                    });
-                    fixes.Add($"{table.Name}: polimorfik ({typeCol.Name}, {idCol.Name}) bileşik indeksi eklendi.");
-                }
+                        new() { ColumnId = typeCol.Id },
+                        new() { ColumnId = idCol.Id },
+                    },
+                });
+                fixes.Add($"{table.Name}: polimorfik ({typeCol.Name}, {idCol.Name}) bileşik indeksi eklendi.");
             }
 
-            // Tarih aralığı CHECK kısıtı
-            var startCol = table.Columns.FirstOrDefault(c =>
-                c.Name.Equals("start_date", StringComparison.OrdinalIgnoreCase) ||
-                c.Name.Equals("starts_at", StringComparison.OrdinalIgnoreCase));
-            var endCol = table.Columns.FirstOrDefault(c =>
-                c.Name.Equals("end_date", StringComparison.OrdinalIgnoreCase) ||
-                c.Name.Equals("ends_at", StringComparison.OrdinalIgnoreCase));
-            if (startCol is not null && endCol is not null)
+            var temporalPair = SchemaRulePredicates.FindMissingTemporalRangeCheck(table);
+            if (temporalPair is { } pair)
             {
-                var hasCheck = table.Checks.Any(ch =>
-                    ch.Expression.Contains(startCol.Name, StringComparison.OrdinalIgnoreCase) &&
-                    ch.Expression.Contains(endCol.Name, StringComparison.OrdinalIgnoreCase));
-                if (!hasCheck)
+                table.Checks.Add(new SchemaCheck
                 {
-                    table.Checks.Add(new SchemaCheck
-                    {
-                        Id = $"chk_{SchemaIdConvention.Normalize(table.Name)}_date_order",
-                        Name = $"chk_{SchemaIdConvention.Normalize(table.Name)}_date_order",
-                        Expression = $"{endCol.Name} >= {startCol.Name}",
-                    });
-                    fixes.Add($"{table.Name}: CHECK ({endCol.Name} >= {startCol.Name}) eklendi.");
-                }
+                    Id = $"chk_{SchemaIdConvention.Normalize(table.Name)}_date_order",
+                    Name = $"chk_{SchemaIdConvention.Normalize(table.Name)}_date_order",
+                    Expression = $"{pair.EndCol.Name} >= {pair.StartCol.Name}",
+                });
+                fixes.Add($"{table.Name}: CHECK ({pair.EndCol.Name} >= {pair.StartCol.Name}) eklendi.");
             }
 
-            // Kiracı izolasyon indeksi
-            var tenantCol = table.Columns.FirstOrDefault(c =>
-                c.Name.Equals("tenant_id", StringComparison.OrdinalIgnoreCase) ||
-                c.Name.Equals("organization_id", StringComparison.OrdinalIgnoreCase) ||
-                c.Name.Equals("workspace_id", StringComparison.OrdinalIgnoreCase));
+            var tenantCol = SchemaRulePredicates.FindTenantColumn(table);
             if (tenantCol is not null)
             {
-                var hasTenantIdx = table.Indexes.Any(ix =>
-                    ix.Columns.Count > 0 &&
-                    string.Equals(ix.Columns[0].ColumnId, tenantCol.Id, StringComparison.OrdinalIgnoreCase));
-                if (!hasTenantIdx)
-                {
-                    table.Indexes.Add(new SchemaIndex
-                    {
-                        Id = $"idx_{SchemaIdConvention.Normalize(table.Name)}_{SchemaIdConvention.Normalize(tenantCol.Name)}",
-                        Name = $"idx_{SchemaIdConvention.Normalize(table.Name)}_{SchemaIdConvention.Normalize(tenantCol.Name)}",
-                        Columns = new List<SchemaIndexColumn> { new() { ColumnId = tenantCol.Id } },
-                    });
+                if (SchemaRulePredicates.EnsureColumnIndex(table, tenantCol))
                     fixes.Add($"{table.Name}.{tenantCol.Name}: çok kiracılı kiracı indeksi eklendi.");
+
+                if (engine == DatabaseType.PostgreSQL &&
+                    isMultiTenant &&
+                    !TenantRootTableNames.Contains(table.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!table.EnableRls)
+                    {
+                        table.EnableRls = true;
+                        fixes.Add($"{table.Name}: PostgreSQL çok kiracılı EnableRls etkinleştirildi.");
+                    }
+
+                    if (table.RlsPolicies.Count == 0)
+                    {
+                        var isUuid = string.Equals(tenantCol.Type?.Trim(), "UUID", StringComparison.OrdinalIgnoreCase);
+                        var settingExpr = isUuid
+                            ? "NULLIF(current_setting('app.current_tenant', true), '')::uuid"
+                            : "current_setting('app.current_tenant', true)";
+                        var pred = $"{tenantCol.Name} = {settingExpr}";
+
+                        table.RlsPolicies.Add(new SchemaRlsPolicy
+                        {
+                            Id = $"rls_{SchemaIdConvention.Normalize(table.Name)}_tenant",
+                            Name = $"tenant_isolation_{SchemaIdConvention.Normalize(table.Name)}",
+                            Command = "ALL",
+                            Role = "PUBLIC",
+                            Using = pred,
+                            WithCheck = pred,
+                        });
+                        fixes.Add($"{table.Name}: kiracı RLS politikası ({tenantCol.Name}) sentezlendi.");
+                    }
                 }
             }
         }
+    }
+
+    private static void DeduplicateTables(DatabaseSchema schema, List<string> fixes)
+    {
+        var seen = new Dictionary<string, SchemaTable>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < schema.Tables.Count;)
+        {
+            var table = schema.Tables[i];
+            if (seen.TryGetValue(table.Name, out var primary))
+            {
+                var existingColNames = primary.Columns.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var col in table.Columns)
+                {
+                    if (existingColNames.Add(col.Name))
+                        primary.Columns.Add(col);
+                }
+
+                foreach (var rel in schema.Relations)
+                {
+                    if (string.Equals(rel.SourceTableId, table.Id, StringComparison.OrdinalIgnoreCase))
+                        rel.SourceTableId = primary.Id;
+                    if (string.Equals(rel.TargetTableId, table.Id, StringComparison.OrdinalIgnoreCase))
+                        rel.TargetTableId = primary.Id;
+                }
+
+                schema.Tables.RemoveAt(i);
+                fixes.Add($"{table.Name}: yinelenen tablo tanımı birleştirildi.");
+                continue;
+            }
+
+            seen[table.Name] = table;
+            i++;
+        }
+    }
+
+    private static void DeduplicateColumns(SchemaTable table, List<SchemaRelation> relations, List<string> fixes)
+    {
+        var seen = new Dictionary<string, SchemaColumn>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < table.Columns.Count;)
+        {
+            var col = table.Columns[i];
+            if (seen.TryGetValue(col.Name, out var primary))
+            {
+                primary.IsPK = primary.IsPK || col.IsPK;
+                primary.IsFK = primary.IsFK || col.IsFK;
+
+                foreach (var rel in relations)
+                {
+                    if (string.Equals(rel.SourceColumnId, col.Id, StringComparison.OrdinalIgnoreCase))
+                        rel.SourceColumnId = primary.Id;
+                    if (string.Equals(rel.TargetColumnId, col.Id, StringComparison.OrdinalIgnoreCase))
+                        rel.TargetColumnId = primary.Id;
+                }
+
+                table.Columns.RemoveAt(i);
+                fixes.Add($"{table.Name}.{col.Name}: yinelenen kolon tekilleştirildi.");
+                continue;
+            }
+
+            seen[col.Name] = col;
+            i++;
+        }
+    }
+
+    private static void DeduplicateIndexes(SchemaTable table, List<string> fixes)
+    {
+        var signatures = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < table.Indexes.Count;)
+        {
+            var ix = table.Indexes[i];
+            var colsSig = string.Join(",", ix.Columns.Select(c => $"{c.ColumnId}:{(c.Descending ? "d" : "a")}"));
+            var whereSig = (ix.Where ?? string.Empty).Trim();
+            var sig = $"{colsSig}|u:{ix.IsUnique}|w:{whereSig}";
+            if (ix.Columns.Count > 0 && !signatures.Add(sig))
+            {
+                table.Indexes.RemoveAt(i);
+                fixes.Add($"{table.Name}: yinelenen indeks '{ix.Name}' kaldırıldı.");
+                continue;
+            }
+            i++;
+        }
+    }
+
+    private static int ResolveNameLimit(DatabaseType engine) => engine switch
+    {
+        DatabaseType.PostgreSQL => 63,
+        DatabaseType.Oracle => 128,
+        DatabaseType.MSSQL => 128,
+        _ => 64,
+    };
+
+    private static string TruncateUtf8Identifier(string name, int maxBytes)
+    {
+        if (Encoding.UTF8.GetByteCount(name) <= maxBytes) return name;
+
+        var hash = Math.Abs(StringComparer.OrdinalIgnoreCase.GetHashCode(name)) % 10000;
+        var suffix = $"_{hash:D4}";
+        var budget = Math.Max(4, maxBytes - Encoding.UTF8.GetByteCount(suffix));
+        var sb = new StringBuilder();
+        var used = 0;
+
+        foreach (var rune in name.EnumerateRunes())
+        {
+            var len = rune.Utf8SequenceLength;
+            if (used + len > budget) break;
+            sb.Append(rune.ToString());
+            used += len;
+        }
+
+        return sb + suffix;
     }
 }

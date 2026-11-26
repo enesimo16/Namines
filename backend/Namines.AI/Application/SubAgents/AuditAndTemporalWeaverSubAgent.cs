@@ -48,7 +48,7 @@ public sealed class AuditAndTemporalWeaverSubAgent : ISubAgent<OrchestrationWork
                         changes.Add($"{table.Name}.{col.Name}: soft-delete alanı nullable yapıldı.");
                     }
 
-                    EnsureSoftDeletePartialIndex(table, col, changes);
+                    EnsureSoftDeletePartialIndex(table, col, engine, changes);
                 }
             }
         }
@@ -68,8 +68,13 @@ public sealed class AuditAndTemporalWeaverSubAgent : ISubAgent<OrchestrationWork
     private static void EnsureSoftDeletePartialIndex(
         SchemaTable table,
         SchemaColumn deletedCol,
+        DatabaseType engine,
         List<string> changes)
     {
+        // MySQL, MariaDB ve Oracle WHERE ... IS NULL kısmi indekslerini desteklemez; yalnızca destekleyen motorlarda üret.
+        if (engine is DatabaseType.MySQL or DatabaseType.MariaDB or DatabaseType.Oracle)
+            return;
+
         var hasIdx = table.Indexes.Any(ix =>
             ix.Columns.Any(c => string.Equals(c.ColumnId, deletedCol.Id, StringComparison.OrdinalIgnoreCase)) ||
             (!string.IsNullOrWhiteSpace(ix.Where) && ix.Where.Contains(deletedCol.Name, StringComparison.OrdinalIgnoreCase)));

@@ -28,13 +28,17 @@ public sealed class LifecycleTaskSubAgent
     public async Task<DatabaseSchema> ParseDbContextToSchemaAsync(
         string dbContextCode,
         DatabaseType dbType,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var resp = await _llm.CompleteAsync(
             new LlmRequest(
                 SystemPrompt: DbContextParsePromptBuilder.BuildSystemPrompt(),
                 UserPrompt: DbContextParsePromptBuilder.BuildUserPrompt(dbContextCode, dbType.ToString()),
                 Temperature: 0.1,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
                 JsonResponse: true,
                 FeatureKey: "dbcontext_parse"),
             ct).ConfigureAwait(false);
@@ -46,20 +50,23 @@ public sealed class LifecycleTaskSubAgent
         DatabaseSchema oldSchema,
         DatabaseSchema newSchema,
         DatabaseType dbType,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var resp = await _llm.CompleteAsync(
             new LlmRequest(
                 SystemPrompt: MigrationPromptBuilder.BuildSystemPrompt(),
                 UserPrompt: MigrationPromptBuilder.BuildUserPrompt(oldSchema, newSchema, dbType),
                 Temperature: 0.1,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
                 JsonResponse: true,
                 FeatureKey: "migration"),
             ct).ConfigureAwait(false);
 
-        var json = ExtractJsonObject(resp.Content);
-        var sanitized = JsonSanitizerPreprocessor.Sanitize(json);
-        return JsonSerializer.Deserialize<MigrationResult>(sanitized, SchemaJsonOptions.Default)
+        var json = LlmPayloadParser.ExtractJsonObject(resp.Content);
+        return JsonSerializer.Deserialize<MigrationResult>(json, SchemaJsonOptions.Default)
                ?? new MigrationResult { Summary = "Migration generated" };
     }
 
@@ -68,39 +75,49 @@ public sealed class LifecycleTaskSubAgent
         DatabaseType dbType,
         string domain,
         int rowCount,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var resp = await _llm.CompleteAsync(
             new LlmRequest(
                 SystemPrompt: SmartSeedPromptBuilder.BuildSystemPrompt(),
                 UserPrompt: SmartSeedPromptBuilder.BuildUserPrompt(schema, dbType, domain, rowCount),
                 Temperature: 0.2,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
                 FeatureKey: "smart_seed"),
             ct).ConfigureAwait(false);
 
-        return NlQueryPromptBuilder.StripFences(resp.Content);
+        return LlmPayloadParser.StripCodeFences(resp.Content);
     }
 
     public async Task<string> GenerateMockDataAsync(
         DatabaseSchema schema,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var resp = await _llm.CompleteAsync(
             new LlmRequest(
                 SystemPrompt: MockDataPromptBuilder.BuildSystemPrompt(),
                 UserPrompt: MockDataPromptBuilder.BuildUserPrompt(schema),
                 Temperature: 0.3,
-                JsonResponse: true,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
+                JsonResponse: false,
                 FeatureKey: "mock_data"),
             ct).ConfigureAwait(false);
 
-        return resp.Content;
+        return LlmPayloadParser.StripCodeFences(resp.Content);
     }
 
     public async Task<string> GenerateProjectSummaryAsync(
         DatabaseSchema schema,
         string projectName,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var nsl = NslWriter.Write(schema, DatabaseType.PostgreSQL);
         if (nsl.Length > 18_000) nsl = nsl[..18_000] + "\n// ...(truncated)";
@@ -116,6 +133,8 @@ public sealed class LifecycleTaskSubAgent
                 SystemPrompt: system,
                 UserPrompt: user,
                 Temperature: 0.3,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
                 FeatureKey: "summary"),
             ct).ConfigureAwait(false);
 
@@ -125,29 +144,37 @@ public sealed class LifecycleTaskSubAgent
     public async Task<string> GenerateStreamlitAppAsync(
         DatabaseSchema schema,
         DatabaseType dbType,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var resp = await _llm.CompleteAsync(
             new LlmRequest(
                 SystemPrompt: StreamlitPromptBuilder.BuildSystemPrompt(),
                 UserPrompt: StreamlitPromptBuilder.BuildUserPrompt(schema, dbType),
                 Temperature: 0.2,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
                 FeatureKey: "streamlit"),
             ct).ConfigureAwait(false);
 
-        return NlQueryPromptBuilder.StripFences(resp.Content);
+        return LlmPayloadParser.StripCodeFences(resp.Content);
     }
 
     public async Task<DatabaseSchema> AnalyzeImageAsync(
         byte[] imageBytes,
         string mimeType,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var resp = await _llm.CompleteAsync(
             new LlmRequest(
                 SystemPrompt: VisionPromptBuilder.BuildSystemPrompt(),
                 UserPrompt: VisionPromptBuilder.BuildUserPrompt(),
                 Temperature: 0.1,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
                 ImageBytes: imageBytes,
                 ImageMimeType: mimeType,
                 JsonResponse: true,
@@ -159,7 +186,9 @@ public sealed class LifecycleTaskSubAgent
 
     public async Task<string> ExplainImpactAsync(
         ImpactReport impact,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var (system, user) = ImpactExplainerPromptBuilder.Build(impact);
         var resp = await _llm.CompleteAsync(
@@ -167,6 +196,8 @@ public sealed class LifecycleTaskSubAgent
                 SystemPrompt: system,
                 UserPrompt: user,
                 Temperature: 0.2,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
                 FeatureKey: "impact_explain"),
             ct).ConfigureAwait(false);
 
@@ -177,7 +208,9 @@ public sealed class LifecycleTaskSubAgent
         DatabaseSchema schema,
         DatabaseType dbType,
         string question,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? providerHint = null,
+        string? modelHint = null)
     {
         var (system, user) = NlQueryPromptBuilder.Build(schema, dbType, question);
         var resp = await _llm.CompleteAsync(
@@ -185,24 +218,18 @@ public sealed class LifecycleTaskSubAgent
                 SystemPrompt: system,
                 UserPrompt: user,
                 Temperature: 0.05,
+                ModelHint: modelHint,
+                ProviderHint: providerHint,
                 FeatureKey: "nl_to_sql"),
             ct).ConfigureAwait(false);
 
-        return NlQueryPromptBuilder.StripFences(resp.Content);
+        return LlmPayloadParser.StripCodeFences(resp.Content);
     }
 
     private static DatabaseSchema DeserializeSchema(string raw)
     {
-        var json = ExtractJsonObject(raw);
-        var sanitized = JsonSanitizerPreprocessor.Sanitize(json);
-        return JsonSerializer.Deserialize<DatabaseSchema>(sanitized, SchemaJsonOptions.Default)
+        var json = LlmPayloadParser.ExtractJsonObject(raw);
+        return JsonSerializer.Deserialize<DatabaseSchema>(json, SchemaJsonOptions.Default)
                ?? new DatabaseSchema();
-    }
-
-    private static string ExtractJsonObject(string raw)
-    {
-        var start = raw.IndexOf('{');
-        var end = raw.LastIndexOf('}');
-        return start >= 0 && end > start ? raw[start..(end + 1)] : raw;
     }
 }

@@ -56,7 +56,8 @@ public sealed class NslDomainArchitectSubAgent
                 Temperature: 0.1,
                 ModelHint: input.ModelHint,
                 ProviderHint: input.ProviderHint,
-                FeatureKey: "schema_generate"),
+                FeatureKey: "schema_generate",
+                AllowPartialOnTruncation: true),
             ct).ConfigureAwait(false);
 
         workspace.Swarm.SendMessage(
@@ -85,9 +86,10 @@ public sealed class NslDomainArchitectSubAgent
 
         table users {
           id uuid pk not null
-          email varchar(255) not null unique
-          role status_type not null default 'active'
-          created_at timestamp not null default 'CURRENT_TIMESTAMP'
+          email varchar(255) not null
+          role enum(status_type) not null default('active')
+          created_at timestamp not null default(CURRENT_TIMESTAMP)
+          unique (email)
           index (email)
         }
 
@@ -95,15 +97,17 @@ public sealed class NslDomainArchitectSubAgent
           id uuid pk not null
           user_id uuid not null
           total_amount decimal(19,4) not null
+          check "total_amount >= 0"
           fk (user_id) -> users(id) on delete restrict on update no action
           index (user_id)
         }
 
         Rules:
         1. Every table MUST have a primary key (`pk`), explicit sizes on `varchar(N)` and `decimal(P,S)`, and indexes on every FK column.
-        2. FK column types MUST EXACTLY match the referenced locked PK column type from prior waves.
-        3. Use `on delete no action` or `on delete restrict` by default to prevent MSSQL Msg 1785 multiple cascade path failures.
-        4. Never repeat tables already listed in LOCKED CONTRACTS unless instructed.
+        2. Use `enum(enum_name)` for enum columns, `default(...)` for defaults, and table-level `unique (col)` / `check "..."`.
+        3. FK column types MUST EXACTLY match the referenced locked PK column type from prior waves.
+        4. Use `on delete no action` or `on delete restrict` by default to prevent MSSQL Msg 1785 multiple cascade path failures.
+        5. Never repeat tables already listed in LOCKED CONTRACTS unless instructed.
         """;
 
     private static string BuildWaveUserPrompt(
@@ -121,14 +125,17 @@ public sealed class NslDomainArchitectSubAgent
         sb.AppendLine($"Wave {wave.WaveIndex}: {wave.Label} — {wave.Rationale}");
         sb.AppendLine($"Required tables in this wave ({targetTables.Count}): {string.Join(", ", targetTables)}");
 
-        if (!string.IsNullOrWhiteSpace(ArchetypeRoles.For(archetype)))
+        if (!input.Prompt.Contains("--- Domain guidance ---", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(ArchetypeRoles.For(archetype)))
+        {
             sb.AppendLine($"Archetype Rules: {ArchetypeRoles.For(archetype)}");
+        }
 
         var contracts = workspace.LockedContracts;
         if (contracts.Count > 0)
         {
             sb.AppendLine("LOCKED UPSTREAM CONTRACTS (reference ONLY these PK names/types — DO NOT redefine these tables):");
-            foreach (var c in contracts.Take(80))
+            foreach (var c in contracts)
                 sb.AppendLine($"- {c.TableName}({c.PkColumnName}: {c.PkCanonicalType})");
         }
 
