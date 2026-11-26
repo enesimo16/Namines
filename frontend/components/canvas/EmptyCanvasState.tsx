@@ -36,8 +36,8 @@ export default function EmptyCanvasState() {
   };
 
   return (
-    <div className="absolute inset-0 z-modal-backdrop flex items-center justify-center bg-scrim/75 backdrop-blur-sm pointer-events-auto">
-      <div className="relative w-full max-w-md p-7 rounded-[var(--radius-modal)] bg-surface-800/95 border border-line-strong shadow-2xl backdrop-blur-2xl flex flex-col items-center text-center gap-5 animate-in zoom-in-95 duration-200 font-sans">
+    <div className="absolute inset-0 z-modal-backdrop flex items-center justify-center bg-scrim/75 backdrop-blur-sm pointer-events-auto p-4 overflow-y-auto">
+      <div className="relative w-full max-w-md p-5 sm:p-7 rounded-[var(--radius-modal)] bg-surface-800/95 border border-line-strong shadow-2xl backdrop-blur-2xl flex flex-col items-center text-center gap-5 animate-in zoom-in-95 duration-200 font-sans my-auto">
         
         {/* Header Icon */}
         <div className="w-12 h-12 rounded-[var(--radius-card)] bg-surface-700/80 border border-line text-content-primary flex items-center justify-center shadow-xs shrink-0">

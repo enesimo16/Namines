@@ -7,6 +7,7 @@ import { useSchemaStore } from '../../store/useSchemaStore';
 import { useToastStore } from '../../store/useToastStore';
 import { SchemaTable, SchemaColumn, SchemaIndex, SchemaTrigger } from '../../types/schema';
 import { token, TABLE_SWATCHES } from '../../lib/designTokens';
+import { genId } from '../../lib/id';
 
 const COLUMN_TYPES = [
   'INT', 'BIGINT', 'SMALLINT', 'TINYINT',
@@ -22,26 +23,19 @@ const COLUMN_TYPES = [
 // Tablo rengi seçenekleri — desatüre, paletle uyumlu. Saf/parlak tonlar yok.
 const TABLE_COLORS = TABLE_SWATCHES;
 
-const genId = (): string =>
-  typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : Math.random().toString(36).slice(2) + Date.now().toString(36);
-
 const inputClass = 'bg-surface-700/60 border border-line rounded-[var(--radius-control)] text-content-primary placeholder:text-content-muted focus:outline-none focus:ring-1 focus:ring-line-strong transition-colors';
 
 export default function TableEditorDrawer() {
   const {
     schema, dbType, selectedTableForEdit, setSelectedTableForEdit,
-    updateTable, addTrigger, updateTrigger, deleteTrigger,
+    saveTableAndTriggers,
   } = useSchemaStore();
   const showToast = useToastStore(state => state.showToast);
 
   const originalTable = schema?.tables.find((t: SchemaTable) => t.id === selectedTableForEdit) ?? null;
 
   const [draft, setDraft] = useState<SchemaTable | null>(null);
-  const tableTriggers = (schema?.triggers ?? []).filter(
-    tr => draft && (tr.tableId === draft.id || tr.tableId === draft.name)
-  );
+  const [draftTriggers, setDraftTriggers] = useState<SchemaTrigger[]>([]);
 
   // Aynı anda tek kolonun gelişmiş bölümü açık. Hepsini birden açık tutmak,
   // uzun bir tabloda listeyi taranamaz hâle getirirdi.
@@ -49,6 +43,10 @@ export default function TableEditorDrawer() {
 
   useEffect(() => {
     setDraft(originalTable ? JSON.parse(JSON.stringify(originalTable)) : null);
+    const matching = originalTable
+      ? (schema?.triggers ?? []).filter(tr => tr.tableId === originalTable.id || tr.tableId === originalTable.name)
+      : [];
+    setDraftTriggers(JSON.parse(JSON.stringify(matching)));
   }, [selectedTableForEdit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isOpen = !!selectedTableForEdit && !!draft;
@@ -187,16 +185,35 @@ export default function TableEditorDrawer() {
 
   const handleAddTableTrigger = () => {
     if (!draft) return;
-    const count = tableTriggers.length + 1;
-    const trg: Omit<SchemaTrigger, 'stableUuid'> = {
+    const count = draftTriggers.length + 1;
+    const trg: SchemaTrigger = {
       id: `trg_${draft.name.toLowerCase().replace(/[^a-z0-9_]/g, '_')}_${count}`,
+      stableUuid: genId(),
       tableId: draft.id,
       timing: 'After',
       event: 'Insert',
       targetEngine: dbType,
       body: `-- ${dbType} trigger on ${draft.name}\nCREATE OR REPLACE FUNCTION fn_${draft.name.toLowerCase()}_audit() RETURNS TRIGGER AS $$\nBEGIN\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql;`,
     };
-    addTrigger(trg);
+    setDraftTriggers(prev => [...prev, trg]);
+  };
+
+  const handleUpdateDraftTrigger = (updated: SchemaTrigger) => {
+    setDraftTriggers(prev =>
+      prev.map(tr =>
+        (updated.stableUuid && tr.stableUuid === updated.stableUuid) || (!updated.stableUuid && tr.id === updated.id)
+          ? updated
+          : tr
+      )
+    );
+  };
+
+  const handleDeleteDraftTrigger = (trg: SchemaTrigger) => {
+    setDraftTriggers(prev =>
+      prev.filter(item =>
+        trg.stableUuid ? item.stableUuid !== trg.stableUuid : item.id !== trg.id
+      )
+    );
   };
 
   /**
@@ -244,7 +261,7 @@ export default function TableEditorDrawer() {
       return;
     }
 
-    updateTable(draft);
+    saveTableAndTriggers(draft, draftTriggers, originalTable?.name);
     setSelectedTableForEdit(null);
   };
 
@@ -255,11 +272,10 @@ export default function TableEditorDrawer() {
 
         <Dialog.Content
           className="fixed top-0 right-0 h-full w-[400px] max-w-[92vw] bg-surface-800 border-l border-line-strong shadow-2xl z-drawer flex flex-col data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right-full data-[state=open]:slide-in-from-right-full duration-250 ease-[cubic-bezier(0.16,1,0.3,1)]"
-          aria-describedby="table-editor-desc"
           onInteractOutside={handleClose}
           onEscapeKeyDown={handleClose}
         >
-          <Dialog.Description id="table-editor-desc" className="sr-only">
+          <Dialog.Description className="sr-only">
             Edit the table structure
           </Dialog.Description>
 
@@ -389,7 +405,7 @@ export default function TableEditorDrawer() {
                               className="peer sr-only disabled:cursor-not-allowed"
                             />
                             <div className="w-3 h-3 border border-line-strong rounded-[var(--radius-control)] bg-surface-600 peer-checked:bg-accent-hover peer-checked:border-line-subtle transition-colors" />
-                            <svg className="absolute w-2 h-2 text-content-primary opacity-0 peer-checked:opacity-100 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><path d="M5 13l4 4L19 7"/></svg>
+                            <svg className="absolute w-2 h-2 text-accent-on opacity-0 peer-checked:opacity-100 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><path d="M5 13l4 4L19 7"/></svg>
                           </div>
                           <span className="text-micro font-medium text-content-subtle group-hover/chk:text-content-primary">PK</span>
                         </label>
@@ -402,7 +418,7 @@ export default function TableEditorDrawer() {
                               className="peer sr-only"
                             />
                             <div className="w-3 h-3 border border-line-strong rounded-[var(--radius-control)] bg-surface-600 peer-checked:bg-accent-hover peer-checked:border-line-subtle transition-colors" />
-                            <svg className="absolute w-2 h-2 text-content-primary opacity-0 peer-checked:opacity-100 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><path d="M5 13l4 4L19 7"/></svg>
+                            <svg className="absolute w-2 h-2 text-accent-on opacity-0 peer-checked:opacity-100 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><path d="M5 13l4 4L19 7"/></svg>
                           </div>
                           <span className="text-micro font-medium text-content-subtle group-hover/chk:text-content-primary">Null</span>
                         </label>
@@ -461,9 +477,19 @@ export default function TableEditorDrawer() {
                               ))}
                             </select>
                             {(schema?.enums?.length ?? 0) === 0 && (
-                              <p id={`enum-help-${col.id}`} className="text-micro text-content-subtle leading-snug">
-                                No enums in this schema yet. Define them in the .nsl file or through the API.
-                              </p>
+                              <div id={`enum-help-${col.id}`} className="text-micro text-content-subtle leading-snug space-y-1">
+                                <p>No enums in this schema yet.</p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedTableForEdit(null);
+                                    window.dispatchEvent(new CustomEvent('namines:open-programmability', { detail: { tab: 'enums' } }));
+                                  }}
+                                  className="text-accent-text hover:text-content-primary underline underline-offset-2 cursor-pointer"
+                                >
+                                  Create one in Routines &amp; Enums
+                                </button>
+                              </div>
                             )}
                           </div>
                         </div>
@@ -649,7 +675,7 @@ export default function TableEditorDrawer() {
                   <div>
                     <h3 className="text-xs font-semibold text-content-primary flex items-center gap-1.5">
                       <Zap className="w-3.5 h-3.5 text-accent-text" />
-                      <span>Table Triggers ({tableTriggers.length})</span>
+                      <span>Table Triggers ({draftTriggers.length})</span>
                     </h3>
                     <p className="text-micro text-content-subtle mt-0.5">
                       Event hooks compiled for {dbType}.
@@ -665,29 +691,30 @@ export default function TableEditorDrawer() {
                   </button>
                 </div>
 
-                {tableTriggers.length === 0 ? (
+                {draftTriggers.length === 0 ? (
                   <p className="text-micro text-content-subtle py-1">
                     No triggers attached to {draft.name}.
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {tableTriggers.map(trg => (
-                      <div key={trg.id} className="p-2.5 rounded-[var(--radius-control)] bg-surface-700 border border-line space-y-2">
+                    {draftTriggers.map(trg => (
+                      <div key={trg.stableUuid ?? trg.id} className="p-2.5 rounded-[var(--radius-control)] bg-surface-700 border border-line space-y-2">
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs font-mono font-semibold text-content-primary truncate flex-1">{trg.id}</span>
                           <select
                             aria-label={`Timing for ${trg.id}`}
                             value={trg.timing}
-                            onChange={e => updateTrigger({ ...trg, timing: e.target.value as 'Before' | 'After' })}
+                            onChange={e => handleUpdateDraftTrigger({ ...trg, timing: e.target.value as 'Before' | 'After' | 'InsteadOf' })}
                             className={`px-1.5 py-0.5 text-micro font-mono ${inputClass}`}
                           >
                             <option value="Before">BEFORE</option>
                             <option value="After">AFTER</option>
+                            <option value="InsteadOf">INSTEAD OF</option>
                           </select>
                           <select
                             aria-label={`Event for ${trg.id}`}
                             value={trg.event}
-                            onChange={e => updateTrigger({ ...trg, event: e.target.value as 'Insert' | 'Update' | 'Delete' })}
+                            onChange={e => handleUpdateDraftTrigger({ ...trg, event: e.target.value as 'Insert' | 'Update' | 'Delete' })}
                             className={`px-1.5 py-0.5 text-micro font-mono ${inputClass}`}
                           >
                             <option value="Insert">INSERT</option>
@@ -696,7 +723,7 @@ export default function TableEditorDrawer() {
                           </select>
                           <button
                             type="button"
-                            onClick={() => deleteTrigger(trg.id)}
+                            onClick={() => handleDeleteDraftTrigger(trg)}
                             aria-label={`Delete trigger ${trg.id}`}
                             className="p-1 rounded-[var(--radius-control)] text-content-subtle hover:text-danger-text hover:bg-danger-subtle transition-colors cursor-pointer"
                           >
@@ -707,7 +734,7 @@ export default function TableEditorDrawer() {
                           aria-label={`SQL body for ${trg.id}`}
                           rows={3}
                           value={trg.body}
-                          onChange={e => updateTrigger({ ...trg, body: e.target.value })}
+                          onChange={e => handleUpdateDraftTrigger({ ...trg, body: e.target.value })}
                           className={`w-full px-2 py-1.5 text-micro font-mono ${inputClass} resize-y`}
                         />
                       </div>

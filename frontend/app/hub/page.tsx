@@ -28,6 +28,7 @@ import { hubService } from '../../services/hubService';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useActiveProjectStore } from '../../store/useActiveProjectStore';
 import Footer from '../../components/layout/Footer';
+import { HUB_FILTER_ENGINES as ENGINES } from '../../lib/dbEngines';
 
 const CATEGORIES = [
   'All Categories',
@@ -40,8 +41,6 @@ const CATEGORIES = [
   'Enterprise',
   'General',
 ];
-
-const ENGINES = ['All Engines', 'PostgreSQL', 'MySQL', 'SQLite', 'SQL Server', 'MariaDB'];
 
 type SortOption = 'popular' | 'recent' | 'forks';
 
@@ -153,7 +152,7 @@ export default function HubExplorePage() {
       </div>
 
       {/* Main Container */}
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex-1 space-y-6 w-full">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex-1 space-y-6 w-full">
         {/* Polaris Hero Banner Card */}
         <div className="rounded-[var(--radius-card)] border border-line bg-surface-850 p-6 sm:p-8 text-center shadow-xs space-y-3">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-ink-primary font-sans">
@@ -427,7 +426,7 @@ export default function HubExplorePage() {
             ))}
           </div>
         )}
-      </main>
+      </div>
       <Footer />
     </div>
   );

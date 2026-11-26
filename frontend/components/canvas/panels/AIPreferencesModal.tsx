@@ -148,7 +148,7 @@ export default function AIPreferencesModal({ isOpen, onClose }: AIPreferencesMod
           {isAuthenticated && (
             <button
               onClick={handleLogout}
-              className="hidden md:flex items-center justify-center gap-2 w-full py-2 bg-surface-800 hover:bg-danger-subtle text-content-muted hover:text-danger border border-line hover:border-danger/20 text-xs font-medium rounded-[var(--radius-control)] transition-all cursor-pointer active:scale-95"
+              className="hidden md:flex items-center justify-center gap-2 w-full py-2 bg-surface-800 hover:bg-danger-subtle text-content-muted hover:text-danger-text border border-line hover:border-danger/20 text-xs font-medium rounded-[var(--radius-control)] transition-all cursor-pointer active:scale-95"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>{t('preferences.logOut')}</span>

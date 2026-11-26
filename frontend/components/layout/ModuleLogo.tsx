@@ -121,14 +121,14 @@ export function ModuleSymbol({
         strokeWidth="8"
         strokeLinecap="round"
       />
-      <circle cx="80" cy="20" r="7.5" fill="#00F5C4" />
+      <circle cx="80" cy="20" r="7.5" fill="var(--brand-mint)" />
 
       {/* 1. Namines (Katmanlı Veri Akışı) */}
       {module === 'namines' && (
         <g>
-          <rect x="30" y="32" width="38" height="10" rx="5" fill="#6366F1" />
+          <rect x="30" y="32" width="38" height="10" rx="5" fill="var(--brand-indigo)" />
           <rect x="30" y="47.5" width="24" height="10" rx="5" fill="currentColor" />
-          <rect x="30" y="63" width="38" height="7" rx="3.5" fill="#00F5C4" />
+          <rect x="30" y="63" width="38" height="7" rx="3.5" fill="var(--brand-mint)" />
         </g>
       )}
 
@@ -141,8 +141,8 @@ export function ModuleSymbol({
             strokeWidth="6"
             strokeLinecap="round"
           />
-          <rect x="29" y="32" width="18" height="16" rx="4.5" fill="#6366F1" />
-          <rect x="44" y="52" width="22" height="16" rx="4.5" fill="#00F5C4" />
+          <rect x="29" y="32" width="18" height="16" rx="4.5" fill="var(--brand-indigo)" />
+          <rect x="44" y="52" width="22" height="16" rx="4.5" fill="var(--brand-mint)" />
         </g>
       )}
 
@@ -151,14 +151,14 @@ export function ModuleSymbol({
         <g>
           <path
             d="M42 36L30 50L42 64"
-            stroke="#6366F1"
+            stroke="var(--brand-indigo)"
             strokeWidth="7"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
           <path
             d="M58 36L70 50L58 64"
-            stroke="#00F5C4"
+            stroke="var(--brand-mint)"
             strokeWidth="7"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -178,22 +178,22 @@ export function ModuleSymbol({
           />
           <path
             d="M35 37V51"
-            stroke="#6366F1"
+            stroke="var(--brand-indigo)"
             strokeWidth="6.5"
             strokeLinecap="round"
           />
-          <circle cx="35" cy="37" r="6.5" fill="#6366F1" />
+          <circle cx="35" cy="37" r="6.5" fill="var(--brand-indigo)" />
           <circle cx="35" cy="63" r="6.5" fill="currentColor" />
-          <circle cx="65" cy="37" r="6.5" fill="#00F5C4" />
+          <circle cx="65" cy="37" r="6.5" fill="var(--brand-mint)" />
         </g>
       )}
 
       {/* 5. Ground (Yönetilen Postgres & Telemetri Sütunları) */}
       {module === 'ground' && (
         <g>
-          <rect x="31" y="50" width="10" height="19" rx="5" fill="#6366F1" />
+          <rect x="31" y="50" width="10" height="19" rx="5" fill="var(--brand-indigo)" />
           <rect x="45" y="40" width="10" height="29" rx="5" fill="currentColor" />
-          <rect x="59" y="32" width="10" height="37" rx="5" fill="#00F5C4" />
+          <rect x="59" y="32" width="10" height="37" rx="5" fill="var(--brand-mint)" />
         </g>
       )}
 
@@ -202,22 +202,22 @@ export function ModuleSymbol({
         <g>
           <path
             d="M40 46V40C40 34.48 44.48 30 50 30C55.52 30 60 34.48 60 40V46"
-            stroke="#6366F1"
+            stroke="var(--brand-indigo)"
             strokeWidth="6.5"
             strokeLinecap="round"
           />
           <rect x="33" y="45" width="34" height="24" rx="7" fill="currentColor" />
-          <circle cx="50" cy="57" r="4.5" fill="#00F5C4" />
+          <circle cx="50" cy="57" r="4.5" fill="var(--brand-mint)" />
         </g>
       )}
 
       {/* 7. Desk (2x2 Veri Tablosu Izgarası) */}
       {module === 'desk' && (
         <g>
-          <rect x="31" y="33" width="16" height="15" rx="4" fill="#6366F1" />
+          <rect x="31" y="33" width="16" height="15" rx="4" fill="var(--brand-indigo)" />
           <rect x="52" y="33" width="16" height="15" rx="4" fill="currentColor" />
           <rect x="31" y="53" width="16" height="15" rx="4" fill="currentColor" />
-          <rect x="52" y="53" width="16" height="15" rx="4" fill="#00F5C4" />
+          <rect x="52" y="53" width="16" height="15" rx="4" fill="var(--brand-mint)" />
         </g>
       )}
 
@@ -227,13 +227,13 @@ export function ModuleSymbol({
           <line x1="36" y1="34" x2="36" y2="66" stroke="currentColor" strokeWidth="6.5" strokeLinecap="round" />
           <path
             d="M36 58C36 47 62 50 62 40"
-            stroke="#6366F1"
+            stroke="var(--brand-indigo)"
             strokeWidth="6.5"
             strokeLinecap="round"
           />
-          <circle cx="36" cy="36" r="6" fill="#6366F1" />
+          <circle cx="36" cy="36" r="6" fill="var(--brand-indigo)" />
           <circle cx="36" cy="64" r="6" fill="currentColor" />
-          <circle cx="62" cy="40" r="6" fill="#00F5C4" />
+          <circle cx="62" cy="40" r="6" fill="var(--brand-mint)" />
         </g>
       )}
     </svg>

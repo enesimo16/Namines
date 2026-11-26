@@ -64,6 +64,25 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
   const [activeView, setActiveView] = useState<'architecture' | 'quotas' | 'runs'>('architecture');
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
 
+  const subAgentRolesEn: Record<string, string> = {
+    CartographerSubAgent: 'Multi-source scan + L0 topological skeleton (0-token)',
+    TopologicalPlannerSubAgent: 'Tier 0..4 layered 1-160 table dependency waves',
+    NslDomainArchitectSubAgent: 'NSL generation with locked PK/FK contracts',
+    CanvasEvolutionSubAgent: 'Canvas evolution preserving StableUuid via L0 + L1 subgraph',
+    DeterministicRepairSubAgent: '0-token PK, DECIMAL, password_hash, FK index & Cascade repair',
+    SurgicalMutationSubAgent: '1-8 table L1 surgical NSL mutations for remaining findings',
+    AdversarialDbaSubAgent: '0-token local + NSL-compressed deep DBA inspection',
+    LifecycleTaskSubAgent: 'Migration, SmartSeed, MockData, DbContext, NL->SQL, Vision',
+  };
+  const toolDescEn: Record<string, string> = {
+    code_schema_extract: '0-token extraction from Prisma (.prisma), EF Core (DbSet), and .sql files',
+    json_shape_infer: 'Entity + FK inference from sample JSON payloads without persisting values',
+    openapi_extract: 'OpenAPI/Swagger and GraphQL introspection entity candidates',
+    github_extract: 'SSRF-guarded GitHub repository URL scan',
+    deterministic_validate_compile: 'NslValidator + FkCascadeAnalyzer + 6-engine DDL compilation gate',
+    subgraph_inspect: 'L1 scoped NSL subgraph + 1-hop locked PK/FK inspection',
+  };
+
   const convergencePct = data.totalRuns > 0
     ? Math.round((data.convergedRuns / data.totalRuns) * 100)
     : 100;
@@ -89,7 +108,7 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
           </p>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0 bg-surface-900 p-1 rounded-[var(--radius-control)] border border-line">
+        <div className="flex flex-wrap items-center gap-1 shrink-0 bg-surface-900 p-1 rounded-[var(--radius-control)] border border-line">
           <button
             type="button"
             onClick={() => setActiveView('architecture')}
@@ -122,7 +141,7 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
             }`}
           >
             <span>{isEn ? 'Live Runs' : 'Canlı Oturumlar'}</span>
-            <span className="px-1.5 py-0.2 rounded-full bg-surface-800 border border-line text-[10px] font-mono">
+            <span className="px-1.5 py-0.5 rounded-full bg-surface-800 border border-line text-[10px] font-mono">
               {data.recentRuns.length}
             </span>
           </button>
@@ -181,7 +200,9 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
               <span className="text-[10px] font-mono font-bold uppercase text-accent-text">
                 1 · IMasterOrchestrator
               </span>
-              <p className="font-semibold text-content-primary">Ana Baş Orkestratör</p>
+              <p className="font-semibold text-content-primary">
+                {isEn ? 'Master Chief Orchestrator' : 'Ana Baş Orkestratör'}
+              </p>
               <p className="text-[11px] text-content-muted leading-relaxed">
                 {isEn
                   ? 'Owns bounded autonomy budget, coordinates [+] and [-] loops, dispatches surgical fixes, emits MasterVerdict.'
@@ -189,10 +210,12 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
               </p>
             </div>
             <div className="rounded-[var(--radius-control)] bg-surface-900 border border-line-strong p-3 space-y-1">
-              <span className="text-[10px] font-mono font-bold uppercase text-success">
+              <span className="text-[10px] font-mono font-bold uppercase text-success-text">
                 2 · IPositiveOrchestrator [+]
               </span>
-              <p className="font-semibold text-content-primary">Yapıcı / Artıları Derleyen</p>
+              <p className="font-semibold text-content-primary">
+                {isEn ? 'Constructive / Positive Synthesis' : 'Yapıcı / Artıları Derleyen'}
+              </p>
               <p className="text-[11px] text-content-muted leading-relaxed">
                 {isEn
                   ? 'Builds topological waves in NSL 1.0, evolves Canvas preserving StableUuid, locks TableSignatureContracts.'
@@ -200,10 +223,12 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
               </p>
             </div>
             <div className="rounded-[var(--radius-control)] bg-surface-900 border border-line-strong p-3 space-y-1">
-              <span className="text-[10px] font-mono font-bold uppercase text-danger">
+              <span className="text-[10px] font-mono font-bold uppercase text-danger-text">
                 3 · INegativeOrchestrator [-]
               </span>
-              <p className="font-semibold text-content-primary">Eleştirel / Eksileri Derleyen</p>
+              <p className="font-semibold text-content-primary">
+                {isEn ? 'Critical / Negative Verification' : 'Eleştirel / Eksileri Derleyen'}
+              </p>
               <p className="text-[11px] text-content-muted leading-relaxed">
                 {isEn
                   ? 'Spawns Deterministic, Semantic Coverage and DBA/FinOps/Security critics across all 6 DDL engines.'
@@ -229,12 +254,14 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono font-semibold text-content-primary truncate">{agent.name}</span>
                         {agent.zeroTokenCapable && (
-                          <span className="px-1.5 py-0.2 rounded-[var(--radius-control)] bg-surface-800 border border-line text-micro font-mono text-success">
+                          <span className="px-1.5 py-0.5 rounded-[var(--radius-control)] bg-surface-800 border border-line text-micro font-mono text-success-text">
                             0-TOKEN
                           </span>
                         )}
                       </div>
-                      <p className="text-[10px] text-content-muted truncate">{agent.role}</p>
+                      <p className="text-[10px] text-content-muted truncate">
+                        {isEn && !snapshot ? (subAgentRolesEn[agent.name] ?? agent.role) : agent.role}
+                      </p>
                     </div>
                     <span className="text-[10px] font-mono text-content-secondary shrink-0">
                       {agent.orchestratorParent}
@@ -256,7 +283,9 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
                 {data.workspaceTools.map((tool) => (
                   <div key={tool.name} className="py-1.5 space-y-0.5 text-[11px]">
                     <div className="font-mono font-semibold text-accent-text">{tool.name}</div>
-                    <p className="text-[10px] text-content-muted">{tool.description}</p>
+                    <p className="text-[10px] text-content-muted">
+                      {isEn && !snapshot ? (toolDescEn[tool.name] ?? tool.description) : tool.description}
+                    </p>
                   </div>
                 ))}
               </div>
@@ -268,8 +297,8 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
       {/* Görünüm 2: Kotalar & NSL Optimizasyon */}
       {activeView === 'quotas' && (
         <div className="space-y-3 text-xs">
-          <div className="rounded-[var(--radius-control)] bg-surface-900 border border-line overflow-hidden">
-            <table className="w-full text-left border-collapse">
+          <div className="rounded-[var(--radius-control)] bg-surface-900 border border-line overflow-x-auto">
+            <table className="w-full min-w-[480px] text-left border-collapse">
               <thead>
                 <tr className="border-b border-line text-[10px] font-mono uppercase text-content-muted bg-surface-800/70">
                   <th className="py-2 px-3">{isEn ? 'Plan Tier' : 'Plan'}</th>
@@ -285,8 +314,8 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
                     <td className="py-2 px-3 text-content-secondary">
                       {q.dailyTokens >= 2147483647 ? (isEn ? 'Unlimited' : 'Sınırsız') : q.dailyTokens.toLocaleString()}
                     </td>
-                    <td className="py-2 px-3 text-content-secondary">{q.maxAutonomyWaves} tur / dalga</td>
-                    <td className="py-2 px-3 text-success font-semibold">{q.maxOutputTokens.toLocaleString()} (yapay kesme yok)</td>
+                    <td className="py-2 px-3 text-content-secondary">{q.maxAutonomyWaves} {isEn ? 'waves' : 'tur / dalga'}</td>
+                    <td className="py-2 px-3 text-success-text font-semibold">{q.maxOutputTokens.toLocaleString()} {isEn ? '(no artificial truncation)' : '(yapay kesme yok)'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -328,7 +357,7 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
                         <CheckCircle2
                           className={`w-3.5 h-3.5 shrink-0 ${run.converged ? 'text-success' : 'text-danger'}`}
                         />
-                        <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-[var(--radius-control)] bg-surface-800 border border-line text-content-secondary uppercase">
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[var(--radius-control)] bg-surface-800 border border-line text-content-secondary uppercase">
                           {run.engine}
                         </span>
                         <span className="font-medium text-content-primary truncate">
@@ -338,13 +367,13 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
 
                       <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono shrink-0">
                         <span className="px-1.5 py-0.5 rounded-[var(--radius-control)] bg-accent-subtle text-accent-text border border-accent/30 font-bold">
-                          Kalite: {Math.round(run.qualityScore * 100)}%
+                          {isEn ? 'Quality' : 'Kalite'}: {Math.round(run.qualityScore * 100)}%
                         </span>
                         <span className="text-content-secondary">
-                          {run.tablesBuilt} tablo / {run.relationsBuilt} ilişki
+                          {run.tablesBuilt} {isEn ? 'tables' : 'tablo'} / {run.relationsBuilt} {isEn ? 'relations' : 'ilişki'}
                         </span>
                         <span className="text-content-muted">
-                          Ajan: {run.retiredSubAgents}/{run.spawnedSubAgents}
+                          {isEn ? 'Agents' : 'Ajan'}: {run.retiredSubAgents}/{run.spawnedSubAgents}
                         </span>
                       </div>
                     </div>
@@ -352,8 +381,8 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
                     {expanded && (
                       <div className="pt-2 pl-5 border-t border-line/60 grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
                         <div className="space-y-1">
-                          <span className="text-[10px] font-mono font-bold uppercase text-success block">
-                            [+] Yapıcı Kazanımlar ({run.lockedContractsCount} kilitli sözleşme)
+                          <span className="text-[10px] font-mono font-bold uppercase text-success-text block">
+                            [+] {isEn ? 'Constructive Gains' : 'Yapıcı Kazanımlar'} ({run.lockedContractsCount} {isEn ? 'locked contracts' : 'kilitli sözleşme'})
                           </span>
                           <ul className="space-y-0.5 text-content-secondary list-disc pl-4">
                             {run.plusGains.map((g, i) => (
@@ -362,11 +391,13 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
                           </ul>
                         </div>
                         <div className="space-y-1">
-                          <span className="text-[10px] font-mono font-bold uppercase text-danger block">
-                            [-] Kalan Bulgular (B:{run.minusBlockerCount} · G:{run.minusGapCount} · DBA:{run.minusDbaCount})
+                          <span className="text-[10px] font-mono font-bold uppercase text-danger-text block">
+                            [-] {isEn ? 'Remaining Findings' : 'Kalan Bulgular'} (B:{run.minusBlockerCount} · G:{run.minusGapCount} · DBA:{run.minusDbaCount})
                           </span>
                           {run.remainingFindings.length === 0 ? (
-                            <p className="text-content-muted">Blocker veya açık yapısal bulgu kalmadı.</p>
+                            <p className="text-content-muted">
+                              {isEn ? 'No blockers or open structural findings remain.' : 'Blocker veya açık yapısal bulgu kalmadı.'}
+                            </p>
                           ) : (
                             <ul className="space-y-0.5 text-content-secondary list-disc pl-4">
                               {run.remainingFindings.map((f, i) => (
@@ -378,7 +409,7 @@ export default function AutonomousEngineInspector({ snapshot, isEn = false }: Au
                         {run.timeline.length > 0 && (
                           <div className="md:col-span-2 space-y-1">
                             <span className="text-[10px] font-mono font-bold uppercase text-content-muted block">
-                              Orkestrasyon Zaman Çizelgesi ({run.totalIterations} iterasyon)
+                              {isEn ? 'Orchestration Timeline' : 'Orkestrasyon Zaman Çizelgesi'} ({run.totalIterations} {isEn ? 'iterations' : 'iterasyon'})
                             </span>
                             <div className="max-h-36 overflow-y-auto rounded-[var(--radius-control)] bg-surface-800 border border-line p-2 font-mono text-[10px] text-content-secondary space-y-0.5">
                               {run.timeline.map((line, idx) => (

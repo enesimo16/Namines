@@ -25,7 +25,7 @@ export default function AppOverviewPage() {
 
   return (
     <div className="min-h-screen bg-surface-900 text-content-primary flex flex-col">
-      <main className="flex-1">
+      <div className="flex-1">
         {/* Hero */}
         <section className="border-b border-surface-500/60">
           <div className="w-full max-w-[var(--w-app)] mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-18">
@@ -169,7 +169,7 @@ export default function AppOverviewPage() {
             </div>
           </div>
         </section>
-      </main>
+      </div>
 
       <Footer />
     </div>

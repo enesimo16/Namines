@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { Loader2, Info, CheckCircle2, AlertTriangle, XCircle, type LucideIcon } from 'lucide-react';
+import { useLocale } from '../../lib/i18n';
 export { Select, type SelectProps, type SelectOption } from '../ui/Select';
 
 /**
@@ -34,7 +35,7 @@ export function PageShell({
   className?: string;
 }) {
   return (
-    <div className={`min-h-[calc(100vh-56px)] bg-surface-900 text-content-primary font-sans ${className}`}>
+    <div className={`min-h-[calc(100dvh-56px)] bg-surface-900 text-content-primary font-sans ${className}`}>
       <div className={`mx-auto w-full ${width} px-4 sm:px-6 py-6 sm:py-8 space-y-6`}>{children}</div>
     </div>
   );
@@ -586,18 +587,28 @@ export function TablePagination({
   onPageChange: (newPage: number) => void;
   totalItems?: number;
 }) {
+  const isTr = useLocale() === 'tr';
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-line text-micro text-content-muted">
       <div>
         {totalItems !== undefined && (
           <span>
-            Toplam <strong className="font-semibold text-content-primary">{totalItems}</strong> kayıt
+            {isTr ? (
+              <>
+                Toplam <strong className="font-semibold text-content-primary">{totalItems}</strong> kayıt
+              </>
+            ) : (
+              <>
+                Total <strong className="font-semibold text-content-primary">{totalItems}</strong> items
+              </>
+            )}
           </span>
         )}
       </div>
       <div className="flex items-center gap-2">
         <span className="text-content-secondary">
-          Sayfa <strong className="font-semibold text-content-primary">{page}</strong> / {totalPages}
+          {isTr ? 'Sayfa' : 'Page'}{' '}
+          <strong className="font-semibold text-content-primary">{page}</strong> / {totalPages}
         </span>
         <div className="flex items-center gap-1">
           <Button
@@ -605,18 +616,18 @@ export function TablePagination({
             variant="ghost"
             disabled={page <= 1}
             onClick={() => onPageChange(page - 1)}
-            aria-label="Önceki Sayfa"
+            aria-label={isTr ? 'Önceki Sayfa' : 'Previous Page'}
           >
-            Önceki
+            {isTr ? 'Önceki' : 'Previous'}
           </Button>
           <Button
             size="sm"
             variant="ghost"
             disabled={page >= totalPages}
             onClick={() => onPageChange(page + 1)}
-            aria-label="Sonraki Sayfa"
+            aria-label={isTr ? 'Sonraki Sayfa' : 'Next Page'}
           >
-            Sonraki
+            {isTr ? 'Sonraki' : 'Next'}
           </Button>
         </div>
       </div>

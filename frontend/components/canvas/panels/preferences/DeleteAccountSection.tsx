@@ -65,7 +65,7 @@ export default function DeleteAccountSection({ email, mfaEnabled, onDeleted }: D
     <form onSubmit={submit} className={`${cardClass} p-5 space-y-3 border-danger/30`}>
       <div className="flex items-center gap-2 border-b border-line pb-3">
         <Trash2 className="w-4 h-4 text-danger" />
-        <h4 className="text-xs font-semibold text-danger uppercase tracking-wider">{t('deleteAccount.title')}</h4>
+        <h4 className="text-xs font-semibold text-danger-text uppercase tracking-wider">{t('deleteAccount.title')}</h4>
       </div>
       <p className="text-xs text-content-secondary leading-relaxed">{t('deleteAccount.warning')}</p>
 
@@ -107,12 +107,12 @@ export default function DeleteAccountSection({ email, mfaEnabled, onDeleted }: D
 
       <p className="text-[11px] text-content-muted leading-normal">{t('deleteAccount.reauthNote')}</p>
 
-      {error && <p role="alert" className="text-xs text-danger leading-normal">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger-text leading-normal">{error}</p>}
 
       <button
         type="submit"
         disabled={!confirmed || busy}
-        className="px-4 py-2 text-xs rounded-[var(--radius-control)] bg-danger/10 text-danger border border-danger/20 hover:bg-danger/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        className="px-4 py-2 text-xs rounded-[var(--radius-control)] bg-danger/10 text-danger-text border border-danger/20 hover:bg-danger/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {busy ? t('deleteAccount.working') : t('deleteAccount.button')}
       </button>

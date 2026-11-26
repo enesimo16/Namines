@@ -330,7 +330,7 @@ export default function BranchControlPanel() {
           <button
             type="button"
             onClick={() => useTourStore.getState().startGuide('branch', 0)}
-            className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full border border-line bg-surface-700/60 hover:bg-surface-700 text-content-secondary hover:text-content-primary transition-colors cursor-pointer"
+            className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full border border-line bg-surface-700/60 hover:bg-surface-700 text-content-secondary hover:text-content-primary transition-colors cursor-pointer"
           >
             Rehber
           </button>

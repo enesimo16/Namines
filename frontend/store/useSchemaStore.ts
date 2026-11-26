@@ -9,6 +9,7 @@ import {
 } from '../types/schema';
 import { schemaToFlow } from '../lib/schemaToFlow';
 import { getLayoutedNodes } from '../lib/autoLayout';
+import { genId } from '../lib/id';
 import { naminesFlow, type NaminesFlowEvent } from '../lib/naminesFlowEventBus';
 
 // Db2/Firebird/Spanner/Redshift kaldırıldı: arka uçta kendi DDL üreticileri yoktu,
@@ -70,10 +71,7 @@ const isPlaceholderProjectName = (name: string): boolean =>
   name.trim() === '' || PLACEHOLDER_PROJECT_NAMES.includes(name);
 
 // ── UUID üretici ──────────────────────────────────────────────────────────────
-const genId = (): string =>
-  typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : Math.random().toString(36).slice(2) + Date.now().toString(36);
+// genId artık lib/id.ts ortak yardımcısından geliyor.
 
 // ── localforage (IndexedDB) State Storage Adapter ─────────────────────────────
 const localforageStorage: StateStorage = {
@@ -187,6 +185,7 @@ interface SchemaState {
   deleteTable: (tableId: string) => void;
   duplicateTable: (tableId: string) => void;
   updateTable: (updatedTable: SchemaTable) => void;
+  saveTableAndTriggers: (updatedTable: SchemaTable, tableTriggers: SchemaTrigger[], previousTableName?: string) => void;
   /** Canvas'ta çizilen bağlantıdan FK ilişkisi kurar. Sonuç, çağırana geri bildirim için döner. */
   connectColumns: (connection: Connection) => { ok: boolean; reason: string };
   deleteRelation: (relationId: string) => void;
@@ -324,7 +323,16 @@ export const useSchemaStore = create<SchemaState>()(
         // geçiyor: BranchControlPanel `branch.schema`'yı (useProjectHistoryStore'un
         // kaydı) veriyor — mutasyon o store'un verisini set() dışından bozardı;
         // useMultiplayer ise ağdan gelen nesneyi veriyor.
-        const normalizedSchema: DatabaseSchema = { ...schema, name: newProjectName };
+        const stampUuid = <T extends { stableUuid?: string }>(items?: T[]): T[] | undefined =>
+          items?.map(item => (item.stableUuid ? item : { ...item, stableUuid: genId() }));
+
+        const normalizedSchema: DatabaseSchema = {
+          ...schema,
+          name: newProjectName,
+          triggers: stampUuid(schema.triggers),
+          storedProcedures: stampUuid(schema.storedProcedures),
+          enums: stampUuid(schema.enums),
+        };
 
         set({ schema: normalizedSchema, nodes: restoredNodes, edges, projectName: newProjectName });
       },
@@ -347,31 +355,40 @@ export const useSchemaStore = create<SchemaState>()(
           else updatedRelations.push(r);
         });
 
-        const updatedTriggers = [...(state.schema.triggers ?? [])];
+        const updatedTriggers = (state.schema.triggers ?? []).map(t =>
+          t.stableUuid ? t : { ...t, stableUuid: genId() }
+        );
         (partialSchema.triggers ?? []).forEach(trg => {
+          const normalized = trg.stableUuid ? trg : { ...trg, stableUuid: genId() };
           const idx = updatedTriggers.findIndex(et =>
-            et.id === trg.id ||
-            (et.tableId === trg.tableId && et.timing === trg.timing && et.event === trg.event && et.targetEngine === trg.targetEngine)
+            et.id === normalized.id ||
+            (et.tableId === normalized.tableId && et.timing === normalized.timing && et.event === normalized.event && et.targetEngine === normalized.targetEngine)
           );
-          if (idx !== -1) updatedTriggers[idx] = trg;
-          else updatedTriggers.push(trg);
+          if (idx !== -1) updatedTriggers[idx] = { ...normalized, stableUuid: updatedTriggers[idx].stableUuid || normalized.stableUuid };
+          else updatedTriggers.push(normalized);
         });
 
-        const updatedProcedures = [...(state.schema.storedProcedures ?? [])];
+        const updatedProcedures = (state.schema.storedProcedures ?? []).map(p =>
+          p.stableUuid ? p : { ...p, stableUuid: genId() }
+        );
         (partialSchema.storedProcedures ?? []).forEach(sp => {
+          const normalized = sp.stableUuid ? sp : { ...sp, stableUuid: genId() };
           const idx = updatedProcedures.findIndex(ep =>
-            ep.id === sp.id ||
-            (ep.name.toLowerCase() === sp.name.toLowerCase() && ep.targetEngine === sp.targetEngine)
+            ep.id === normalized.id ||
+            (ep.name.toLowerCase() === normalized.name.toLowerCase() && ep.targetEngine === normalized.targetEngine)
           );
-          if (idx !== -1) updatedProcedures[idx] = sp;
-          else updatedProcedures.push(sp);
+          if (idx !== -1) updatedProcedures[idx] = { ...normalized, stableUuid: updatedProcedures[idx].stableUuid || normalized.stableUuid };
+          else updatedProcedures.push(normalized);
         });
 
-        const updatedEnums = [...(state.schema.enums ?? [])];
+        const updatedEnums = (state.schema.enums ?? []).map(e =>
+          e.stableUuid ? e : { ...e, stableUuid: genId() }
+        );
         (partialSchema.enums ?? []).forEach(en => {
-          const idx = updatedEnums.findIndex(ee => ee.name.toLowerCase() === en.name.toLowerCase());
-          if (idx !== -1) updatedEnums[idx] = en;
-          else updatedEnums.push(en);
+          const normalized = en.stableUuid ? en : { ...en, stableUuid: genId() };
+          const idx = updatedEnums.findIndex(ee => ee.name.toLowerCase() === normalized.name.toLowerCase());
+          if (idx !== -1) updatedEnums[idx] = { ...normalized, stableUuid: updatedEnums[idx].stableUuid || normalized.stableUuid };
+          else updatedEnums.push(normalized);
         });
 
         const newSchema: DatabaseSchema = {
@@ -578,6 +595,62 @@ export const useSchemaStore = create<SchemaState>()(
           data: { table: updatedTable },
         };
 
+        const survivingRelationIds = new Set(newRelations.map(r => r.id));
+
+        set({
+          schema: newSchema,
+          nodes: state.nodes.map(n => n.id === updatedTable.id ? updatedNode : n),
+          edges: state.edges.filter(e => survivingRelationIds.has(e.id)),
+        });
+
+        if (previousTable) {
+          for (const event of diffColumnsForFlowEvents(previousTable, updatedTable)) {
+            naminesFlow.emit(event);
+          }
+        }
+      },
+
+      saveTableAndTriggers: (updatedTable, tableTriggers, previousTableName) => {
+        const state = get();
+        if (!state.schema) return;
+        const previousTable = state.schema.tables.find(t => t.id === updatedTable.id);
+        set({ _past: [...state._past, { schema: state.schema, nodes: state.nodes }].slice(-HISTORY_LIMIT), _future: [] });
+
+        const newTables = state.schema.tables.map(t =>
+          t.id === updatedTable.id ? updatedTable : t
+        );
+
+        const survivingColumnIds = new Set(updatedTable.columns.map(c => c.id));
+        const newRelations = state.schema.relations.filter(r => {
+          if (r.sourceTableId === updatedTable.id && !survivingColumnIds.has(r.sourceColumnId)) return false;
+          if (r.targetTableId === updatedTable.id && !survivingColumnIds.has(r.targetColumnId)) return false;
+          return true;
+        });
+
+        const isOwnedTrigger = (tr: SchemaTrigger) =>
+          tr.tableId === updatedTable.id ||
+          tr.tableId === updatedTable.name ||
+          (!!previousTableName && tr.tableId === previousTableName);
+
+        const remainingTriggers = (state.schema.triggers ?? []).filter(tr => !isOwnedTrigger(tr));
+        const normalizedTableTriggers: SchemaTrigger[] = tableTriggers.map(tr => ({
+          ...tr,
+          tableId: updatedTable.id,
+          stableUuid: tr.stableUuid || genId(),
+        }));
+
+        const newSchema: DatabaseSchema = {
+          ...state.schema,
+          tables: newTables,
+          relations: newRelations,
+          triggers: [...remainingTriggers, ...normalizedTableTriggers],
+        };
+
+        const existingNode = state.nodes.find(n => n.id === updatedTable.id);
+        const updatedNode: Node = {
+          ...(existingNode ?? tableToNode(updatedTable, { x: 0, y: 0 })),
+          data: { table: updatedTable },
+        };
         const survivingRelationIds = new Set(newRelations.map(r => r.id));
 
         set({
@@ -947,7 +1020,11 @@ export const useSchemaStore = create<SchemaState>()(
         set({
           schema: {
             ...state.schema,
-            triggers: (state.schema.triggers ?? []).map(t => t.id === trigger.id ? trigger : t),
+            triggers: (state.schema.triggers ?? []).map(t =>
+              (trigger.stableUuid && t.stableUuid === trigger.stableUuid) || (!trigger.stableUuid && t.id === trigger.id)
+                ? trigger
+                : t
+            ),
           },
         });
       },
@@ -959,7 +1036,7 @@ export const useSchemaStore = create<SchemaState>()(
         set({
           schema: {
             ...state.schema,
-            triggers: (state.schema.triggers ?? []).filter(t => t.id !== triggerId),
+            triggers: (state.schema.triggers ?? []).filter(t => t.id !== triggerId && t.stableUuid !== triggerId),
           },
         });
       },
@@ -988,7 +1065,11 @@ export const useSchemaStore = create<SchemaState>()(
         set({
           schema: {
             ...state.schema,
-            storedProcedures: (state.schema.storedProcedures ?? []).map(p => p.id === proc.id ? proc : p),
+            storedProcedures: (state.schema.storedProcedures ?? []).map(p =>
+              (proc.stableUuid && p.stableUuid === proc.stableUuid) || (!proc.stableUuid && p.id === proc.id)
+                ? proc
+                : p
+            ),
           },
         });
       },
@@ -1000,7 +1081,7 @@ export const useSchemaStore = create<SchemaState>()(
         set({
           schema: {
             ...state.schema,
-            storedProcedures: (state.schema.storedProcedures ?? []).filter(p => p.id !== procId),
+            storedProcedures: (state.schema.storedProcedures ?? []).filter(p => p.id !== procId && p.stableUuid !== procId),
           },
         });
       },

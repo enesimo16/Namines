@@ -13,7 +13,7 @@ export interface AgentStepEvent {
    * da AYNI değişiklikte güncellenmeli. Güncellenmezse tüketici çalışma anında
    * patlar — ikon tablosu `undefined` döner ve React onu bileşen sanır.
    */
-  kind: 'plan' | 'draft' | 'inspect' | 'finding' | 'repair' | 'clean';
+  kind: 'plan' | 'draft' | 'inspect' | 'finding' | 'repair' | 'clean' | 'master' | 'positive' | 'negative' | 'tool';
   message: string;
 }
 

@@ -1,4 +1,5 @@
 import { DatabaseSchema, SchemaTable, SchemaColumn, SchemaRelation } from '../types/schema';
+import { genId } from './id';
 
 /**
  * SQL DDL → DatabaseSchema
@@ -14,12 +15,6 @@ import { DatabaseSchema, SchemaTable, SchemaColumn, SchemaRelation } from '../ty
  *   - Schema qualifier ignored (schema.table → table)
  *   - CHECK constraints stripped in pre-processing
  */
-
-function genId() {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : Math.random().toString(36).slice(2) + Date.now().toString(36);
-}
 
 const TYPE_ALIASES: Record<string, string> = {
   'int': 'INT', 'integer': 'INT', 'int4': 'INT', 'serial': 'INT',

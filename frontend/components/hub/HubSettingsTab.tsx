@@ -28,6 +28,7 @@ import { sourceService } from '../../services/api';
 import { trackHubGithubSync } from '../../lib/analytics';
 import { useToastStore } from '../../store/useToastStore';
 import { Select } from '../ui/Select';
+import { HUB_SETTINGS_ENGINES as DB_ENGINES } from '../../lib/dbEngines';
 
 interface HubSettingsTabProps {
   repo: HubRepoDetail;
@@ -45,15 +46,6 @@ const CATEGORIES = [
   'Enterprise',
   'Analytics',
   'Logistics',
-];
-
-const DB_ENGINES = [
-  'PostgreSQL',
-  'MySQL',
-  'SQLite',
-  'SQL Server',
-  'MariaDB',
-  'CockroachDB',
 ];
 
 export function HubSettingsTab({ repo, onRepoUpdated }: HubSettingsTabProps) {
@@ -591,7 +583,7 @@ export function HubSettingsTab({ repo, onRepoUpdated }: HubSettingsTabProps) {
               <AlertTriangle className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-danger uppercase tracking-wider font-mono">
+              <h2 className="text-sm font-bold text-danger-text uppercase tracking-wider font-mono">
                 Danger Zone
               </h2>
               <p className="text-[11px] text-content-muted">
@@ -630,7 +622,7 @@ export function HubSettingsTab({ repo, onRepoUpdated }: HubSettingsTabProps) {
           {/* Row 2: Delete Repository */}
           <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
-              <h4 className="text-xs font-semibold text-danger">
+              <h4 className="text-xs font-semibold text-danger-text">
                 Delete This Repository
               </h4>
               <p className="text-xs text-content-muted leading-relaxed">
@@ -657,7 +649,7 @@ export function HubSettingsTab({ repo, onRepoUpdated }: HubSettingsTabProps) {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-scrim/80 backdrop-blur-xs">
           <div className="w-full max-w-md bg-surface-800 border border-line-strong rounded-[var(--radius-card)] p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-line pb-3">
-              <h3 className="text-sm font-bold text-danger flex items-center gap-2">
+              <h3 className="text-sm font-bold text-danger-text flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-danger" />
                 <span>Delete Repository Confirmation</span>
               </h3>
@@ -691,7 +683,7 @@ export function HubSettingsTab({ repo, onRepoUpdated }: HubSettingsTabProps) {
                 className="w-full px-3 py-2 text-xs font-mono rounded-[var(--radius-control)] bg-surface-900 border border-line text-content-primary placeholder:text-content-muted focus:outline-hidden focus:border-danger"
               />
               {deleteConfirmationInput.trim().length > 0 && !isDeleteMatch && (
-                <p className="text-[11px] text-danger font-mono">
+                <p className="text-[11px] text-danger-text font-mono">
                   Input does not match repository name ({displayConfirmTarget})
                 </p>
               )}

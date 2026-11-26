@@ -31,7 +31,7 @@ describe('aiAdvancedPrefs', () => {
   });
 
   it('treats an empty stored value as missing, like the old `|| fallback` reads did', () => {
-    expect(readLocalAdvanced(memoryStorage({ 'namines-ai-max-tokens': '' })).maxTokens).toBe('32000');
+    expect(readLocalAdvanced(memoryStorage({ 'namines-ai-max-tokens': '' })).maxTokens).toBe('65536');
   });
 
   it('round-trips every field through storage', () => {

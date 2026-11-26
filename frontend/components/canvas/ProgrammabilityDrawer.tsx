@@ -10,6 +10,7 @@ import { useToastStore } from '../../store/useToastStore';
 import { useAIGateway } from '../../hooks/useAIGateway';
 import { schemaService } from '../../services/api';
 import { apiErrorStatus, errorMessage } from '../../lib/errors';
+import { PROGRAMMABILITY_ENGINES as ENGINES } from '../../lib/dbEngines';
 import type {
   SchemaEnum,
   SchemaStoredProcedure,
@@ -21,8 +22,6 @@ type DrawerTab = 'procedures' | 'triggers' | 'enums';
 
 const inputClass =
   'bg-surface-700/60 border border-line rounded-[var(--radius-control)] text-content-primary placeholder:text-content-muted focus:outline-none focus:ring-1 focus:ring-line-strong transition-colors';
-
-const ENGINES = ['PostgreSQL', 'MSSQL', 'MySQL', 'MariaDB', 'Oracle', 'SQLite'] as const;
 
 export default function ProgrammabilityDrawer() {
   const {
@@ -181,9 +180,8 @@ export default function ProgrammabilityDrawer() {
 
         <Dialog.Content
           className="fixed top-0 right-0 h-full w-[520px] max-w-[95vw] bg-surface-800 border-l border-line-strong shadow-2xl z-drawer flex flex-col"
-          aria-describedby="programmability-drawer-desc"
         >
-          <Dialog.Description id="programmability-drawer-desc" className="sr-only">
+          <Dialog.Description className="sr-only">
             Manage database stored procedures, triggers, and custom enums
           </Dialog.Description>
 
@@ -310,8 +308,8 @@ export default function ProgrammabilityDrawer() {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {procedures.map(sp => (
-                      <div key={sp.id} className="p-3 rounded-[var(--radius-card)] bg-surface-700/70 border border-line space-y-2.5">
+                    {procedures.map((sp, spIdx) => (
+                      <div key={sp.stableUuid ?? `${spIdx}`} className="p-3 rounded-[var(--radius-card)] bg-surface-700/70 border border-line space-y-2.5">
                         <div className="flex items-center gap-2">
                           <input
                             aria-label={`Procedure name ${sp.name}`}
@@ -434,8 +432,8 @@ export default function ProgrammabilityDrawer() {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {filteredTriggers.map(trg => (
-                      <div key={trg.id} className="p-3 rounded-[var(--radius-card)] bg-surface-700/70 border border-line space-y-2">
+                    {filteredTriggers.map((trg, trgIdx) => (
+                      <div key={trg.stableUuid ?? `${trgIdx}`} className="p-3 rounded-[var(--radius-card)] bg-surface-700/70 border border-line space-y-2">
                         <div className="flex items-center gap-1.5">
                           <input
                             aria-label={`Trigger id ${trg.id}`}
@@ -467,11 +465,12 @@ export default function ProgrammabilityDrawer() {
                           <select
                             aria-label={`Timing for trigger ${trg.id}`}
                             value={trg.timing}
-                            onChange={e => updateTrigger({ ...trg, timing: e.target.value as 'Before' | 'After' })}
+                            onChange={e => updateTrigger({ ...trg, timing: e.target.value as 'Before' | 'After' | 'InsteadOf' })}
                             className={`px-2 py-1 text-micro font-mono ${inputClass}`}
                           >
                             <option value="Before">BEFORE</option>
                             <option value="After">AFTER</option>
+                            <option value="InsteadOf">INSTEAD OF</option>
                           </select>
                           <select
                             aria-label={`Event for trigger ${trg.id}`}

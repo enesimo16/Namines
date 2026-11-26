@@ -191,10 +191,22 @@ export default function Footer3DModel() {
       });
 
       const cs = getComputedStyle(canvas);
-      const mint = cs.getPropertyValue('--color-accent').trim() || cs.color;
-      const indigo = cs.getPropertyValue('--color-accent-hover').trim() || mint;
-      const frame = cs.getPropertyValue('--color-content-secondary').trim() || mint;
-      const subtle = cs.getPropertyValue('--color-content-subtle').trim() || frame;
+      const rootCs = getComputedStyle(document.documentElement);
+      const resolveColor = (prop: string, ...fallbacks: string[]) => {
+        const probe = typeof Option !== 'undefined' ? new Option().style : null;
+        for (const candidate of [cs.getPropertyValue(prop).trim(), rootCs.getPropertyValue(prop).trim(), ...fallbacks]) {
+          if (!candidate) continue;
+          if (!probe) return candidate;
+          probe.color = '';
+          probe.color = candidate;
+          if (probe.color) return candidate;
+        }
+        return 'transparent';
+      };
+      const mint = resolveColor('--color-accent', rootCs.getPropertyValue('--accent').trim(), cs.color);
+      const indigo = resolveColor('--color-accent-hover', rootCs.getPropertyValue('--accent-hover').trim(), mint);
+      const frame = resolveColor('--color-content-secondary', rootCs.getPropertyValue('--content-secondary').trim(), mint);
+      const subtle = resolveColor('--color-content-subtle', rootCs.getPropertyValue('--content-subtle').trim(), frame);
 
       const colors = { frame, subtle, mint, indigo };
 

@@ -482,4 +482,53 @@ describe('useSchemaStore — Triggers, Stored Procedures & Enums', () => {
     useSchemaStore.getState().deleteTable('t-orders');
     expect(useSchemaStore.getState().schema!.triggers).toHaveLength(0);
   });
+
+  it('updateTrigger, deleteTrigger, updateStoredProcedure ve deleteStoredProcedure id değişse bile stableUuid ile eşleşir', () => {
+    useSchemaStore.getState().addTrigger({
+      id: 'trg_initial',
+      stableUuid: 'uuid-trg-stable',
+      tableId: 't-orders',
+      timing: 'After',
+      event: 'Insert',
+      targetEngine: 'PostgreSQL',
+      body: 'CREATE TRIGGER trg_initial ...',
+    });
+    useSchemaStore.getState().addStoredProcedure({
+      id: 'sp_initial',
+      stableUuid: 'uuid-sp-stable',
+      name: 'sp_initial',
+      targetEngine: 'PostgreSQL',
+      parameters: [],
+      body: 'CREATE PROCEDURE sp_initial() ...',
+    });
+
+    useSchemaStore.getState().updateTrigger({
+      id: 'trg_renamed',
+      stableUuid: 'uuid-trg-stable',
+      tableId: 't-orders',
+      timing: 'Before',
+      event: 'Update',
+      targetEngine: 'PostgreSQL',
+      body: 'CREATE TRIGGER trg_renamed ...',
+    });
+    expect(useSchemaStore.getState().schema!.triggers).toHaveLength(1);
+    expect(useSchemaStore.getState().schema!.triggers![0]!.id).toBe('trg_renamed');
+    expect(useSchemaStore.getState().schema!.triggers![0]!.timing).toBe('Before');
+
+    useSchemaStore.getState().updateStoredProcedure({
+      id: 'sp_renamed',
+      stableUuid: 'uuid-sp-stable',
+      name: 'sp_renamed',
+      targetEngine: 'PostgreSQL',
+      parameters: [],
+      body: 'CREATE PROCEDURE sp_renamed() ...',
+    });
+    expect(useSchemaStore.getState().schema!.storedProcedures).toHaveLength(1);
+    expect(useSchemaStore.getState().schema!.storedProcedures![0]!.id).toBe('sp_renamed');
+
+    useSchemaStore.getState().deleteTrigger('uuid-trg-stable');
+    useSchemaStore.getState().deleteStoredProcedure('uuid-sp-stable');
+    expect(useSchemaStore.getState().schema!.triggers).toHaveLength(0);
+    expect(useSchemaStore.getState().schema!.storedProcedures).toHaveLength(0);
+  });
 });

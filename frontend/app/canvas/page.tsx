@@ -688,7 +688,7 @@ export default function CanvasPage() {
     return (
       <div
         className="w-full flex items-center justify-center"
-        style={{ height: 'calc(100vh - 52px)' }}
+        style={{ height: 'calc(100dvh - 52px)' }}
         role="status"
         aria-live="polite"
       >
@@ -700,7 +700,7 @@ export default function CanvasPage() {
   return (
     // Header yüksekliği 52px (globals.css). Burada 56px çıkarılıyordu; 4px'lik fark
     // canvas'ı kısa bırakıyordu.
-    <div className="w-full bg-surface-900 overflow-hidden relative" style={{ height: 'calc(100vh - 52px)' }}>
+    <div className="w-full bg-surface-900 overflow-hidden relative" style={{ height: 'calc(100dvh - 52px)' }}>
       {/* Ekran okuyucu için sayfa başlığı. ÖLÇÜLDÜ: `/canvas` sayfasında hiç
           `<h1>` yoktu — ekran okuyucu kullanıcısı başlık listesini açtığında
           sayfanın ne olduğunu söyleyen bir giriş göremiyordu ve

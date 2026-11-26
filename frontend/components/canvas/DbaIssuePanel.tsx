@@ -38,7 +38,7 @@ export default function DbaIssuePanel({ isOpen, onClose, issues, score, assessme
   const selectedTableFilter = useDbaStore(state => state.selectedTableFilter);
   const setSelectedTableFilter = useDbaStore(state => state.setSelectedTableFilter);
 
-  const { schema, loadFromSchema, naiModel } = useSchemaStore();
+  const { schema, dbType, applyRevision, naiModel } = useSchemaStore();
   const { activeProjectId } = useProjectHistoryStore();
   const [isFixing, setIsFixing] = useState(false);
   const [isAnalyzingLocal, setIsAnalyzingLocal] = useState(false);
@@ -81,10 +81,16 @@ export default function DbaIssuePanel({ isOpen, onClose, issues, score, assessme
         schema.tables,
         schema.relations || [],
         prompt,
-        naiModel
+        naiModel,
+        {
+          triggers: schema.triggers,
+          storedProcedures: schema.storedProcedures,
+          enums: schema.enums,
+          dbType,
+        }
       );
 
-      loadFromSchema(revisedSchema, undefined, true);
+      applyRevision(revisedSchema);
       showToast('AI successfully resolved all DBA, Security, and FinOps issues and optimized your schema!', 'success');
     } catch (err) {
       if (apiErrorStatus(err) === 429) {
@@ -110,6 +116,16 @@ export default function DbaIssuePanel({ isOpen, onClose, issues, score, assessme
       }, 300);
     }
   }, [isOpen, selectedTableFilter]);
+
+  // Escape tuşu paneli kapatır.
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -161,7 +177,7 @@ export default function DbaIssuePanel({ isOpen, onClose, issues, score, assessme
             onClick={() => useTourStore.getState().startGuide('dba', 0)}
             className="text-micro font-semibold px-2 py-0.5 rounded-full border border-line bg-surface-700/60 hover:bg-surface-700 text-content-secondary hover:text-content-primary transition-colors cursor-pointer"
           >
-            Rehber
+            Guide
           </button>
         </div>
         <button

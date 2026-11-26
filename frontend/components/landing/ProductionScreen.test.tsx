@@ -50,12 +50,28 @@ describe('ProductionScreen', () => {
       { kind: 'finding', message: '[rule] NSL004: type mismatch' },
       { kind: 'repair', message: 'Repairing (round 1/2)…' },
       { kind: 'clean', message: 'Clean on PostgreSQL' },
+      { kind: 'master', message: 'Master verdict ready' },
+      { kind: 'positive', message: 'Synthesizing tables' },
+      { kind: 'negative', message: 'Running adversarial critics' },
+      { kind: 'tool', message: 'Running deterministic DDL check' },
     ];
 
     render(<ProductionScreen steps={steps} isRunning={false} summary={null} onClose={vi.fn()} />);
 
     expect(screen.getByText('Planning…')).toBeInTheDocument();
     expect(screen.getByText('Clean on PostgreSQL')).toBeInTheDocument();
+    expect(screen.getByText('Master verdict ready')).toBeInTheDocument();
+    expect(screen.getByText('Running deterministic DDL check')).toBeInTheDocument();
+  });
+
+  it('falls back safely on an unknown step kind and shows connecting state when running with 0 steps', () => {
+    const unknownStep = { kind: 'future-kind' as AgentStepEvent['kind'], message: 'Future phase…' };
+    const { rerender } = render(<ProductionScreen steps={[]} isRunning={true} summary={null} onClose={vi.fn()} />);
+
+    expect(screen.getByText(/Connecting to AI schema architect/i)).toBeInTheDocument();
+
+    rerender(<ProductionScreen steps={[unknownStep]} isRunning={false} summary={null} onClose={vi.fn()} />);
+    expect(screen.getByText('Future phase…')).toBeInTheDocument();
   });
 
   it('lists every unresolved finding instead of hiding them', () => {

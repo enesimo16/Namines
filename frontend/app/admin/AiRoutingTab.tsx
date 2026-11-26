@@ -246,7 +246,7 @@ export default function AiRoutingTab({ locale = 'tr' }: AiRoutingTabProps) {
       </div>
 
       {error && (
-        <div className="p-3 rounded-[var(--radius-card)] bg-surface-800 border border-danger/40 text-danger text-xs flex items-center gap-2">
+        <div className="p-3 rounded-[var(--radius-card)] bg-surface-800 border border-danger/40 text-danger-text text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>

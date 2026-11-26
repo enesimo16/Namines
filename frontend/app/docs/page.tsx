@@ -334,7 +334,7 @@ export default function DocsPage() {
       </section>
 
       {/* Main Docs Layout: Sticky Sidebar + Structured Article */}
-      <main className="flex-1 w-full max-w-[var(--w-app)] mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-14">
+      <div className="flex-1 w-full max-w-[var(--w-app)] mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-14">
         <div className="grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] gap-10 lg:gap-14 items-start">
           {/* Left Sticky Sidebar */}
           <aside className="lg:sticky lg:top-24 space-y-5">
@@ -783,7 +783,7 @@ export default function DocsPage() {
             </section>
           </div>
         </div>
-      </main>
+      </div>
 
       <Footer />
     </div>

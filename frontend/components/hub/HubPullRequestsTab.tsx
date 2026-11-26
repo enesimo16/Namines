@@ -146,7 +146,7 @@ export function HubPullRequestsTab({ repo }: HubPullRequestsTabProps) {
     switch (risk) {
       case 'Breaking':
         return (
-          <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-danger-subtle text-danger border border-danger/30">
+          <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-danger-subtle text-danger-text border border-danger/30">
             <Flame className="w-3 h-3" /> Breaking
           </span>
         );

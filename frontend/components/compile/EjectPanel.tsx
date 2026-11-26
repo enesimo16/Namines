@@ -18,6 +18,7 @@ import { useToastStore } from '../../store/useToastStore';
 import { Panel, PanelBar, ActionButton, PanelEmpty } from './PanelKit';
 import Select from '../ui/Select';
 import { useFeatureStore } from '../../store/useFeatureStore';
+import { useLocale } from '../../lib/i18n';
 
 const EJECT_FEATURE_MAP: Record<string, string> = {
   'types.typescript': 'eject_types_ts',
@@ -73,6 +74,8 @@ interface Props {
  * işten geçtikten sonra olurdu (PrismaPreview ile aynı karar).
  */
 export default function EjectPanel({ schema, dbType }: Props) {
+  const locale = useLocale();
+  const isTr = locale === 'tr';
   const showToast = useToastStore(s => s.showToast);
   const codeRef = useRef<HTMLElement>(null);
   const { isFeatureEnabled, getFeatureState } = useFeatureStore();
@@ -194,7 +197,7 @@ export default function EjectPanel({ schema, dbType }: Props) {
                 const isEnabled = key ? isFeatureEnabled(key) : true;
                 return (
                   <option key={t.target} value={t.target}>
-                    {t.name} {!isEnabled ? '(Bakım Modunda)' : ''}
+                    {t.name} {!isEnabled ? (isTr ? '(Bakım Modunda)' : '(In Maintenance)') : ''}
                   </option>
                 );
               })}
@@ -216,7 +219,7 @@ export default function EjectPanel({ schema, dbType }: Props) {
           <div className="p-3 bg-warning-subtle border-b border-line flex items-center gap-2 text-content-primary text-xs font-medium">
             <AlertTriangle className="w-4 h-4 shrink-0 text-warning-text" />
             <span>
-              {selectedState?.noticeMessage || 'Bu kod ihraç hedefi şu anda bakım modundadır.'}
+              {selectedState?.noticeMessage || (isTr ? 'Bu kod ihraç hedefi şu anda bakım modundadır.' : 'This export target is currently in maintenance mode.')}
             </span>
           </div>
         )}
@@ -279,10 +282,10 @@ export default function EjectPanel({ schema, dbType }: Props) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelected('contract.prisma')}
+                  onClick={() => setSelected('spec.ir')}
                   className="px-3 py-1.5 rounded-[var(--radius-control)] bg-surface-800 hover:bg-surface-700 border border-line-strong text-xs font-medium text-content-primary transition-colors cursor-pointer shadow-xs"
                 >
-                  Switch to Prisma
+                  Switch to Canonical IR
                 </button>
               </div>
             </div>

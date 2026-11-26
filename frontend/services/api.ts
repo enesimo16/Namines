@@ -128,10 +128,10 @@ export const schemaService = {
 
   generateSchema: async (prompt: string, dbType: string, naiModel: string, image?: File | null, apiSpecUrl?: string, answers?: Record<string, string>): Promise<DatabaseSchema> => {
     const formData = schemaService.buildGenerateFormData(prompt, dbType, naiModel, image, apiSpecUrl, answers);
-    const response = await api.post<DatabaseSchema>('/schema/generate', formData, {
+    const response = await api.post<DatabaseSchema | { schema?: DatabaseSchema }>('/schema/generate', formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
-    return response.data;
+    return (response.data as { schema?: DatabaseSchema })?.schema ?? (response.data as DatabaseSchema);
   },
 
   reviseSchema: async (

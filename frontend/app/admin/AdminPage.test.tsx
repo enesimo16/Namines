@@ -372,4 +372,43 @@ describe('AdminPage', () => {
     fireEvent.click(screen.getByText(/Canlı Oturumlar/i));
     expect(screen.getByText(/64 tablolu ERP şeması/i)).toBeTruthy();
   });
+
+  it('renders without nested <main> landmarks and toggles mobile navigation drawer cleanly', async () => {
+    setLocale('en');
+    useAuthStore.setState({
+      isAuthenticated: true,
+      user: {
+        username: 'enes',
+        email: 'enes@namines.com',
+        type: 'Admin',
+        isDev: true,
+      },
+      token: 'fake-jwt-token',
+    });
+
+    const { container } = render(<AdminPage />);
+    await waitFor(() => {
+      expect(screen.getByLabelText('Open admin navigation')).toBeTruthy();
+    });
+
+    expect(container.querySelectorAll('main').length).toBe(0);
+
+    fireEvent.click(screen.getByLabelText('Open admin navigation'));
+    expect(screen.getByLabelText('Close admin navigation')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('Close admin navigation'));
+    expect(screen.queryByLabelText('Close admin navigation')).toBeNull();
+
+    // Switch to Logs tab and verify mobile sub-panel list drawer opens & selects cleanly
+    fireEvent.click(screen.getByText('Errors'));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Open section list')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByLabelText('Open section list'));
+    expect(screen.getByLabelText('Close section list')).toBeTruthy();
+    fireEvent.click(screen.getByText('AI Gateway', { selector: 'p' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Close section list')).toBeNull();
+    });
+  });
 });

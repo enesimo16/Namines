@@ -35,13 +35,13 @@ import { useSchemaStore } from '../../store/useSchemaStore';
 import { activateOnKey } from '../../lib/a11y';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import Footer from '../../components/layout/Footer';
+import { CANONICAL_DB_ENGINES as ENGINES } from '../../lib/dbEngines';
 
 const DemoCanvas = dynamic(() => import('../../components/landing/DemoCanvas'), {
   ssr: false,
   loading: () => <div className="h-full w-full" />,
 });
 
-const ENGINES = ['PostgreSQL', 'MySQL', 'MSSQL', 'SQLite', 'Oracle', 'MariaDB'] as const;
 type Engine = (typeof ENGINES)[number];
 
 // `LintMessage` artik tek kaynakta: types/api.ts (yerel kopya kaldirildi).
@@ -495,7 +495,7 @@ function DemoContent() {
           </aside>
 
           {/* Sağ Ana Alan (Grid ve Başlık) */}
-          <main className="flex-1 min-w-0 space-y-6">
+          <div className="flex-1 min-w-0 space-y-6">
             {/* Üst Bar: Şablon Sayısı ve Sıralama */}
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-surface-600/70 pb-4">
               <div className="flex items-center gap-3">
@@ -647,7 +647,7 @@ function DemoContent() {
                 })}
               </div>
             )}
-          </main>
+          </div>
         </div>
 
         {/* Alt Dönüşüm Alanı */}
@@ -777,7 +777,7 @@ function DemoContent() {
                   {proving ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
                   ) : (
-                    <span className="rounded-[var(--radius-control)] bg-white/[0.08] px-1.5 py-0.2 text-[10px]">
+                    <span className="rounded-[var(--radius-control)] bg-white/[0.08] px-1.5 py-0.5 text-[10px]">
                       {(counts.errors || 0) + (counts.warnings || 0) + (counts.infos || 0)}
                     </span>
                   )}

@@ -6,11 +6,7 @@ import {
   updateAutomationRule,
   deleteAutomationRule,
 } from '../lib/automationApi';
-
-const genId = (): string =>
-  typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : Math.random().toString(36).slice(2) + Date.now().toString(36);
+import { genId } from '../lib/id';
 
 /**
  * `addRule`'un dışa açık imzası (Global Constraints) bir `projectId`

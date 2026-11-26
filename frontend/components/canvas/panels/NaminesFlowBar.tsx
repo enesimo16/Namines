@@ -97,7 +97,7 @@ export default function NaminesFlowBar() {
   return (
     <div
       style={{ left: safeX, top: safeY }}
-      className={`nodrag nopan fixed z-30 flex items-center gap-2 rounded-full border bg-surface-800/95 px-3.5 py-1.5 backdrop-blur-md transition-all select-none shadow-xl min-w-[340px] max-w-[calc(100vw-24px)] ${
+      className={`nodrag nopan fixed z-30 flex items-center gap-2 rounded-full border bg-surface-800/95 px-3.5 py-1.5 backdrop-blur-md transition-all select-none shadow-xl min-w-0 sm:min-w-[340px] max-w-[calc(100vw-24px)] ${
         pickingTable ? 'border-accent-text ring-1 ring-accent-text/30' : 'border-line-strong'
       } ${dragging ? 'shadow-2xl scale-[1.02]' : 'shadow-xl'}`}
     >

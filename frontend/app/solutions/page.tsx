@@ -131,7 +131,7 @@ export default function SolutionsPage() {
 
   return (
     <div className="min-h-screen bg-surface-900 text-content-primary flex flex-col">
-      <main className="flex-1">
+      <div className="flex-1">
         {/* Hero with 3D Isometric Stack */}
         <section className="border-b border-surface-500/60">
           <div className="w-full max-w-[var(--w-app)] mx-auto px-4 sm:px-6 lg:px-8 py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-10 items-center">
@@ -232,7 +232,7 @@ export default function SolutionsPage() {
             ))}
           </div>
         </section>
-      </main>
+      </div>
 
       <Footer />
 

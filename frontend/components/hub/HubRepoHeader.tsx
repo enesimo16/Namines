@@ -165,7 +165,7 @@ export function HubRepoHeader({
   };
 
   return (
-    <header className="border-b border-line bg-surface-900/60 backdrop-blur-md sticky top-0 z-30">
+    <header className="border-b border-line bg-surface-900/60 backdrop-blur-md sticky top-16 z-30">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-0">
         {/* Top breadcrumb & Actions */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -225,7 +225,7 @@ export function HubRepoHeader({
                 }`}
               />
               <span>{isStarred ? 'Starred' : 'Star'}</span>
-              <span className="ml-1 px-1.5 py-0.2 rounded-[var(--radius-control)] bg-surface-900 border border-line text-[11px] font-mono text-ink-muted">
+              <span className="ml-1 px-1.5 py-0.5 rounded-[var(--radius-control)] bg-surface-900 border border-line text-[11px] font-mono text-ink-muted">
                 {starCount}
               </span>
             </button>
@@ -237,7 +237,7 @@ export function HubRepoHeader({
             >
               <GitFork className="w-3.5 h-3.5 text-ink-muted" />
               <span>Fork</span>
-              <span className="ml-1 px-1.5 py-0.2 rounded-[var(--radius-control)] bg-surface-900 border border-line text-[11px] font-mono text-ink-muted">
+              <span className="ml-1 px-1.5 py-0.5 rounded-[var(--radius-control)] bg-surface-900 border border-line text-[11px] font-mono text-ink-muted">
                 {repo.forkCount}
               </span>
             </button>
@@ -271,7 +271,7 @@ export function HubRepoHeader({
             <CircleDot className="w-4 h-4 text-ink-muted" />
             <span>Issues</span>
             {repo.stats.openIssuesCount > 0 && (
-              <span className="px-1.5 py-0.2 text-[10px] font-mono rounded-full bg-surface-700 text-ink-secondary border border-line">
+              <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-surface-700 text-ink-secondary border border-line">
                 {repo.stats.openIssuesCount}
               </span>
             )}
@@ -300,7 +300,7 @@ export function HubRepoHeader({
             <GitPullRequest className="w-4 h-4 text-ink-muted" />
             <span>Pull Requests</span>
             {repo.stats.openPrCount > 0 && (
-              <span className="px-1.5 py-0.2 text-[10px] font-mono rounded-full bg-surface-700 text-ink-secondary border border-line">
+              <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-surface-700 text-ink-secondary border border-line">
                 {repo.stats.openPrCount}
               </span>
             )}

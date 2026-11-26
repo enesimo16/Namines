@@ -31,9 +31,9 @@ export default function Logo({
 
   const markColorClass =
     variant === 'light'
-      ? 'text-white'
+      ? 'text-content-primary'
       : variant === 'dark'
-        ? 'text-slate-950'
+        ? 'text-accent-on'
         : 'text-content-primary';
 
   return (
@@ -55,10 +55,10 @@ export default function Logo({
           strokeWidth="8"
           strokeLinecap="round"
         />
-        <circle cx="80" cy="20" r="7.5" fill="#00F5C4" />
-        <rect x="30" y="32" width="38" height="10" rx="5" fill="#6366F1" />
+        <circle cx="80" cy="20" r="7.5" fill="var(--brand-mint)" />
+        <rect x="30" y="32" width="38" height="10" rx="5" fill="var(--brand-indigo)" />
         <rect x="30" y="47.5" width="24" height="10" rx="5" fill="currentColor" />
-        <rect x="30" y="63" width="38" height="7" rx="3.5" fill="#00F5C4" />
+        <rect x="30" y="63" width="38" height="7" rx="3.5" fill="var(--brand-mint)" />
       </svg>
 
       {showWordmark && (

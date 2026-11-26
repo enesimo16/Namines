@@ -175,7 +175,7 @@ export default function FeatureFlagsTab({ locale = 'tr' }: FeatureFlagsTabProps)
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             onClick={() => fetchFlags()}
             disabled={loading}
@@ -205,7 +205,7 @@ export default function FeatureFlagsTab({ locale = 'tr' }: FeatureFlagsTabProps)
       </div>
 
       {error && (
-        <div className="p-3 rounded-[var(--radius-card)] bg-surface-800 border border-danger/40 text-danger text-xs flex items-center gap-2">
+        <div className="p-3 rounded-[var(--radius-card)] bg-surface-800 border border-danger/40 text-danger-text text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
@@ -253,7 +253,7 @@ export default function FeatureFlagsTab({ locale = 'tr' }: FeatureFlagsTabProps)
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex flex-wrap items-center gap-1 shrink-0">
             {(['all', 'enabled', 'notice', 'hidden'] as FeatureStatusFilter[]).map((st) => {
               const active = statusFilter === st;
               const labels: Record<FeatureStatusFilter, string> = {

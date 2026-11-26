@@ -7,29 +7,17 @@ import { useProjectHistoryStore } from '../../store/useProjectHistoryStore';
 import { useActiveProjectStore } from '../../store/useActiveProjectStore';
 import { useSchemaStore } from '../../store/useSchemaStore';
 import { ProjectSnapshot } from '../../types/project';
+import { formatShortDate } from '../../lib/formatDate';
+import { useLocale } from '../../lib/i18n';
 
 interface ProjectSidebarProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-function formatDate(iso: string): string {
-  const d = new Date(iso);
-  const now = new Date();
-  const diffMs = now.getTime() - d.getTime();
-  const diffMins = Math.floor(diffMs / 60000);
-  const diffHours = Math.floor(diffMins / 60);
-  const diffDays = Math.floor(diffHours / 24);
-
-  if (diffMins < 1)   return 'Just now';
-  if (diffMins < 60)  return `${diffMins}m ago`;
-  if (diffHours < 24) return `${diffHours}h ago`;
-  if (diffDays < 7)   return `${diffDays}d ago`;
-  return d.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
-}
-
 export default function ProjectSidebar({ isOpen, onClose }: ProjectSidebarProps) {
   const router = useRouter();
+  const locale = useLocale();
   const overlayRef = useRef<HTMLDivElement>(null);
 
   const { projects, deleteProject, setActiveProjectId } = useProjectHistoryStore();
@@ -93,6 +81,7 @@ export default function ProjectSidebar({ isOpen, onClose }: ProjectSidebarProps)
 
       {/* Drawer — mobilde ekran genişliğine göre daralır */}
       <aside
+        inert={!isOpen ? true : undefined}
         className={`fixed top-0 left-0 h-full w-[88vw] max-w-[340px] bg-surface-900/98 backdrop-blur-2xl border-r border-line-strong z-drawer transform transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] flex flex-col shadow-2xl ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}
         role="dialog"
         aria-label="Project History"
@@ -159,7 +148,7 @@ export default function ProjectSidebar({ isOpen, onClose }: ProjectSidebarProps)
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border border-line bg-surface-700/80 text-content-primary">
                     {project.dbType}
                   </span>
-                  <span className="text-content-muted text-[10px] font-mono">{formatDate(project.updatedAt)}</span>
+                  <span className="text-content-muted text-[10px] font-mono">{formatShortDate(project.updatedAt, locale)}</span>
                 </div>
 
                 <div className="pt-2 border-t border-line flex items-center justify-between">

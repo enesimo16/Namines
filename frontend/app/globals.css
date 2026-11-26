@@ -239,6 +239,8 @@ html {
   --brand-icon-antigravity: #4285f4;
   --brand-icon-zed: #087ea4;
   --brand-icon-cline: #e06c75;
+  --brand-mint: #00F5C4;
+  --brand-indigo: #6366F1;
 
   /* Şerit mürekkebi. Şerit gradyanı temaya göre ters yönde değiştiği için
      (koyu temada KOYU yeşil, açık temada AÇIK yeşil) mürekkep de dönmek
@@ -2295,7 +2297,7 @@ html.light .glass-button:hover {
 .table-editor-btn--save {
   background: var(--color-accent);
   border: 1px solid transparent;
-  color: var(--color-content-primary);
+  color: var(--color-accent-on);
 }
 .table-editor-btn--save:hover {
   background: var(--color-accent-hover);

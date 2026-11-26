@@ -95,7 +95,7 @@ export interface SchemaTrigger {
   id: string;
   stableUuid?: string;
   tableId: string;
-  timing: 'Before' | 'After';
+  timing: 'Before' | 'After' | 'InsteadOf';
   event: 'Insert' | 'Update' | 'Delete';
   /** Bu trigger'ın ham SQL'i hangi motor için yazıldı. */
   targetEngine: string;

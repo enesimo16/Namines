@@ -163,7 +163,7 @@ export default function AccountTab({ isAuthenticated, username, email, userType,
                 <button
                   type="submit"
                   disabled={mfa.busy || !mfa.code.trim()}
-                  className="px-4 py-2 text-xs rounded-[var(--radius-control)] bg-danger/10 text-danger border border-danger/20 hover:bg-danger/20 transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 text-xs rounded-[var(--radius-control)] bg-danger/10 text-danger-text border border-danger/20 hover:bg-danger/20 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {mfa.busy ? 'Working…' : 'Turn off'}
                 </button>
@@ -255,7 +255,7 @@ export default function AccountTab({ isAuthenticated, username, email, userType,
 
         <button
           onClick={onLogout}
-          className="flex md:hidden items-center justify-center gap-2 w-full py-2.5 bg-surface-800 hover:bg-danger-subtle text-content-muted hover:text-danger border border-line hover:border-danger/20 text-xs font-medium rounded-[var(--radius-control)] transition-all cursor-pointer"
+          className="flex md:hidden items-center justify-center gap-2 w-full py-2.5 bg-surface-800 hover:bg-danger-subtle text-content-muted hover:text-danger-text border border-line hover:border-danger/20 text-xs font-medium rounded-[var(--radius-control)] transition-all cursor-pointer"
         >
           <LogOut className="w-4 h-4" />
           <span>Log Out</span>

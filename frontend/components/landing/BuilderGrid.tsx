@@ -384,7 +384,7 @@ export default function BuilderGrid() {
                       {activeFeature.tag}
                     </span>
                     {activeFeature.badge && (
-                      <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-[var(--radius-control)] bg-white/[0.08] text-content-secondary">
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[var(--radius-control)] bg-white/[0.08] text-content-secondary">
                         {activeFeature.badge}
                       </span>
                     )}

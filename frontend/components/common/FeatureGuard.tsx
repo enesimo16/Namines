@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useFeatureStore } from '../../store/useFeatureStore';
+import { useLocale } from '../../lib/i18n';
 import { Lock } from 'lucide-react';
 
 interface FeatureGuardProps {
@@ -27,6 +28,7 @@ export default function FeatureGuard({
   showNotice = true,
   className = '',
 }: FeatureGuardProps) {
+  const locale = useLocale();
   const { isFeatureEnabled, getFeatureState } = useFeatureStore();
 
   const enabled = isFeatureEnabled(featureKey);
@@ -61,7 +63,7 @@ export default function FeatureGuard({
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-[var(--radius-control)] bg-surface-800 border border-line-strong shadow-lg max-w-sm text-center">
             <Lock className="w-4 h-4 text-warning-text shrink-0" aria-hidden="true" />
             <span className="text-xs text-content-primary font-medium">
-              {state.noticeMessage || 'Bu özellik geçici olarak devre dışıdır.'}
+              {state.noticeMessage || (locale === 'tr' ? 'Bu özellik geçici olarak devre dışıdır.' : 'This feature is temporarily unavailable.')}
             </span>
           </div>
         </div>

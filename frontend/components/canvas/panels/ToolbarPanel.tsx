@@ -60,7 +60,9 @@ export default function ToolbarPanel() {
   const [isDbConnectOpen, setIsDbConnectOpen] = useState(false);
   const [isGatewayOpen, setIsGatewayOpen] = useState(false);
   const [isShareOpen, setIsShareOpen] = useState(false);
+  const [shareMenuPos, setShareMenuPos] = useState<{ top: number; right: number }>({ top: 56, right: 16 });
   const shareRef = useRef<HTMLDivElement>(null);
+  const shareMenuRef = useRef<HTMLDivElement>(null);
 
   const isConnected = useMultiplayerStore(s => s.isConnected);
   const roomId = useMultiplayerStore(s => s.roomId);
@@ -84,14 +86,33 @@ export default function ToolbarPanel() {
   const [isRequestingReview, setIsRequestingReview] = useState(false);
 
   useEffect(() => {
+    if (!isShareOpen) return;
+    const updatePosition = () => {
+      const rect = shareRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setShareMenuPos({
+        top: Math.round(rect.bottom + 6),
+        right: Math.min(Math.max(8, window.innerWidth - 248), Math.max(8, Math.round(window.innerWidth - rect.right))),
+      });
+    };
+    updatePosition();
     function handleClickOutside(e: MouseEvent) {
-      if (shareRef.current && !shareRef.current.contains(e.target as Node)) {
-        setIsShareOpen(false);
-      }
+      const target = e.target as Node;
+      if (shareRef.current?.contains(target) || shareMenuRef.current?.contains(target)) return;
+      setIsShareOpen(false);
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setIsShareOpen(false);
     }
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [isShareOpen]);
 
   const handleExplainSchema = async () => {
     if (!schema || schema.tables.length === 0) {
@@ -337,8 +358,12 @@ export default function ToolbarPanel() {
             <ChevronDown className={`w-3 h-3 transition-transform ${isShareOpen ? 'rotate-180' : ''}`} />
           </button>
 
-          {isShareOpen && (
-            <div className="absolute right-0 top-full mt-1.5 w-60 rounded-[var(--radius-card)] border border-line-strong bg-surface-800/95 backdrop-blur-xl p-1 shadow-2xl z-popover flex flex-col gap-0.5 animate-dropdown-in">
+          {isShareOpen && typeof document !== 'undefined' && createPortal(
+            <div
+              ref={shareMenuRef}
+              style={{ top: `${shareMenuPos.top}px`, right: `${shareMenuPos.right}px` }}
+              className="fixed w-60 max-w-[calc(100vw-1rem)] rounded-[var(--radius-card)] border border-line-strong bg-surface-800/95 backdrop-blur-xl p-1 shadow-2xl z-popover flex flex-col gap-0.5 animate-dropdown-in"
+            >
               <button
                 onClick={handleShareReadOnly}
                 disabled={isSharing}
@@ -362,7 +387,8 @@ export default function ToolbarPanel() {
                   </span>
                 </span>
               </button>
-            </div>
+            </div>,
+            document.body
           )}
         </div>
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { Check, Loader2, AlertTriangle, X, ListTodo } from 'lucide-react';
+import { Check, Loader2, AlertTriangle, X, ListTodo, Sparkles, Wrench } from 'lucide-react';
 import { AgentStepEvent, AgentResultEvent } from '../../lib/sseSchemaStream';
 
 interface Props {
@@ -27,6 +27,10 @@ const KIND_ICON: Record<AgentStepEvent['kind'], typeof Check> = {
   finding: AlertTriangle,
   repair: Loader2,
   clean: Check,
+  master: ListTodo,
+  positive: Sparkles,
+  negative: AlertTriangle,
+  tool: Wrench,
 };
 
 /**
@@ -95,21 +99,26 @@ export default function ProductionScreen({ steps, isRunning, summary, onClose }:
         </div>
 
         <div ref={listRef} className="flex flex-col gap-2 max-h-64 overflow-y-auto pr-1">
+          {isRunning && steps.length === 0 && (
+            <div className="flex items-start gap-2.5 text-xs">
+              <Loader2 className={`w-3.5 h-3.5 mt-0.5 shrink-0 text-content-muted ${!reduceMotion ? 'animate-spin' : ''}`} />
+              <span className="text-content-muted">Connecting to AI schema architect…</span>
+            </div>
+          )}
           {steps.map((step, i) => {
-            const Icon = KIND_ICON[step.kind];
+            const Icon = KIND_ICON[step.kind] ?? Loader2;
             const isLast = i === steps.length - 1;
             const spinning =
               isRunning &&
               isLast &&
-              (step.kind === 'plan' ||
-                step.kind === 'draft' ||
+              (step.kind === 'draft' ||
                 step.kind === 'inspect' ||
                 step.kind === 'repair');
             return (
               <div key={i} className="flex items-start gap-2.5 text-xs">
                 <Icon
                   className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
-                    step.kind === 'finding'
+                    step.kind === 'finding' || step.kind === 'negative'
                       ? 'text-warning'
                       : step.kind === 'clean'
                       ? 'text-success-text'
@@ -118,7 +127,7 @@ export default function ProductionScreen({ steps, isRunning, summary, onClose }:
                 />
                 <span
                   className={
-                    step.kind === 'finding'
+                    step.kind === 'finding' || step.kind === 'negative'
                       ? 'text-content-secondary'
                       : step.kind === 'clean'
                       ? 'text-content-primary font-medium'

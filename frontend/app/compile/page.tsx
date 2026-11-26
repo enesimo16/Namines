@@ -308,7 +308,7 @@ export default function CompilePage() {
   );
 
   return (
-    <div className="h-[calc(100vh-56px)] bg-surface-900 text-content-primary flex flex-col lg:flex-row font-sans overflow-hidden">
+    <div className="h-[calc(100dvh-56px)] bg-surface-900 text-content-primary flex flex-col lg:flex-row font-sans overflow-hidden">
       
       {/* ── Left Sidebar Navigation (Shopify Polaris Grouped Style) ─────────── */}
       <aside className="shrink-0 bg-surface-800 border-b lg:border-b-0 lg:border-r border-line-strong flex flex-col lg:w-56 shadow-xs select-none">
@@ -480,7 +480,7 @@ export default function CompilePage() {
           </div>
 
           {/* Right Header Controls (Export to Hub, Diagram switcher, etc.) */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleExportToHub}
@@ -489,11 +489,11 @@ export default function CompilePage() {
               title="Export current compiled architecture to Hub Repository"
             >
               <GitFork className="w-3.5 h-3.5 text-accent-text" />
-              <span>Repo&apos;ya Aktar</span>
+              <span>Export to Repo</span>
             </button>
             {activeTab === 'ER' && (
               <div id="compile-diagram-controls" className="flex items-center gap-2">
-                <div className="w-48 shrink-0">
+                <div className="w-40 sm:w-48 shrink-0">
                   <Select
                     value={diagramType}
                     onChange={(e) => updateDiagram(e.target.value as typeof diagramType)}
@@ -631,7 +631,7 @@ export default function CompilePage() {
                   <Hash className="w-3 h-3 text-content-muted shrink-0" />
                   <span className="font-mono truncate">{t.name}</span>
                 </div>
-                <span className="text-content-muted font-mono text-[10px] shrink-0 ml-1.5 px-1.5 py-0.2 rounded-full bg-surface-700 border border-line">
+                <span className="text-content-muted font-mono text-[10px] shrink-0 ml-1.5 px-1.5 py-0.5 rounded-full bg-surface-700 border border-line">
                   {t.columns.length}
                 </span>
               </button>

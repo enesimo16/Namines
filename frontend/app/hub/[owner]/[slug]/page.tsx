@@ -11,6 +11,7 @@ import { hubService } from '../../../../services/hubService';
 import { useProjectHistoryStore } from '../../../../store/useProjectHistoryStore';
 import { useActiveProjectStore } from '../../../../store/useActiveProjectStore';
 import { useAuthStore } from '../../../../store/useAuthStore';
+import { useAuthModalStore } from '../../../../store/useAuthModalStore';
 import { useSchemaStore } from '../../../../store/useSchemaStore';
 import { useToastStore } from '../../../../store/useToastStore';
 import { useT } from '../../../../lib/i18n';
@@ -315,9 +316,7 @@ export default function HubRepoPage() {
               ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    window.dispatchEvent(new CustomEvent('namines:open-auth-modal'));
-                  }}
+                  onClick={() => useAuthModalStore.getState().open()}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-[var(--radius-control)] bg-surface-700 hover:bg-surface-650 text-ink-primary border border-line-strong transition-all shadow-xs cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-accent-text" />
@@ -390,7 +389,7 @@ export default function HubRepoPage() {
       />
 
       {/* Main Tab Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6">
+      <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6">
         {visibleTab === 'schema' && <HubSchemaCodeTab repo={repo} />}
         {visibleTab === 'issues' && (
           <HubIssuesTab
@@ -415,7 +414,7 @@ export default function HubRepoPage() {
             onRepoUpdated={handleRepoUpdated}
           />
         )}
-      </main>
+      </div>
     </div>
   );
 }

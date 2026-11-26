@@ -60,7 +60,7 @@ export const defaultAdvanced: AiAdvancedSettings = {
   // düşmemeli. CASCADE varsayılan olsaydı, ayara hiç dokunmamış bir kullanıcı
   // bir satır silerken ilişkili tüm kayıtları da sessizce silerdi.
   fkAction: 'restrict',
-  maxTokens: '4096',
+  maxTokens: '65536',
   autoIndex: 'true',
   sqlPrettyPrint: 'true',
 };

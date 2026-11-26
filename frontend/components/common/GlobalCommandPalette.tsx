@@ -600,7 +600,7 @@ export default function GlobalCommandPalette() {
           </div>
 
           <div className="hidden sm:flex items-center gap-2 text-[11px]">
-            <span>Press <kbd className="font-mono bg-surface-700 border border-line-strong px-1 py-0.2 rounded-[var(--radius-control)] text-[10px]">?</kbd> for shortcut guide</span>
+            <span>Press <kbd className="font-mono bg-surface-700 border border-line-strong px-1 py-0.5 rounded-[var(--radius-control)] text-[10px]">?</kbd> for shortcut guide</span>
           </div>
         </div>
       </div>

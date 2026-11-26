@@ -72,7 +72,8 @@ export const maxTokensOptions = [
   { value: '4096', label: '4096 Tokens (Standard)' },
   { value: '8192', label: '8192 Tokens (Rich Schema)' },
   { value: '16000', label: '16000 Tokens (Comprehensive — 20-30 Tables)' },
-  { value: '32000', label: '32000 Tokens (Maximum — Team/Enterprise ceiling, Highly Recommended)' },
+  { value: '32000', label: '32000 Tokens (Enterprise)' },
+  { value: '65536', label: '65536 Tokens (Full Multi-Wave Architecture, Recommended)' },
 ];
 
 export const autoIndexOptions = [

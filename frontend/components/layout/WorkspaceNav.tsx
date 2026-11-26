@@ -164,7 +164,7 @@ export default function WorkspaceNav() {
       id="workspace-nav"
       aria-label={t('workspaceNav.label')}
       lang={lang}
-      className="relative flex items-center justify-center w-full min-w-0 h-full"
+      className="relative flex items-center justify-start lg:justify-center w-full max-w-full min-w-0 h-full overflow-x-auto scrollbar-none"
     >
       <div
         ref={navBarRef}

@@ -37,7 +37,7 @@ export const LOCAL_ADVANCED_FALLBACK: AiAdvancedSettings = {
   promptStyle: 'clean',
   namingConvention: 'snake_case',
   fkAction: 'restrict',
-  maxTokens: '32000',
+  maxTokens: '65536',
   sqlPrettyPrint: 'true',
   autoIndex: 'true',
 };

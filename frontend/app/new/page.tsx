@@ -32,6 +32,17 @@ export default function NewProjectPage() {
   const lang = useLangAttr();
   const [prompt, setPrompt] = useState('');
   const [image, setImage] = useState<File | null>(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!image) {
+      setImagePreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(image);
+    setImagePreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [image]);
   const [apiSpecUrl, setApiSpecUrl] = useState('');
   const [showUrlInput, setShowUrlInput] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -361,7 +372,7 @@ export default function NewProjectPage() {
     if (!isGenerating) router.push('/canvas');
   };
 
-  // `justify-center` YOK, yerine içerikte `my-auto` (aşağıdaki <main>).
+  // `justify-center` YOK, yerine içerikte `my-auto` (aşağıdaki ana içerik kapsayıcısı).
   // Flex'te ortalanan bir içerik kabından uzun olduğunda taşma İKİ yandan
   // oluyor ve üst kenar erişilemez hâle geliyor — kaynak şeridi eklendikten
   // sonra hero başlığı tam olarak böyle kırpıldı. Otomatik kenar boşluğu yer
@@ -377,7 +388,7 @@ export default function NewProjectPage() {
       <div aria-hidden="true" id="stars-container" className="fixed inset-0 pointer-events-none z-0 overflow-hidden"></div>
 
       {/* Main Content Container */}
-      <main className="relative z-10 my-auto w-full max-w-[var(--w-app)] px-4 sm:px-6 lg:px-8 flex flex-col items-center">
+      <div className="relative z-10 my-auto w-full max-w-[var(--w-app)] px-4 sm:px-6 lg:px-8 flex flex-col items-center">
         {/* Hero Section — minimalist, logosuz orijinal kelime işareti (wordmark) */}
         <div className="text-center mb-6 sm:mb-10 flex flex-col items-center">
           <h1 className="sr-only">Namines</h1>
@@ -472,10 +483,10 @@ export default function NewProjectPage() {
                   </div>
                 )}
 
-                {image && (
+                {image && imagePreviewUrl && (
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-[var(--radius-control)] overflow-hidden border border-line-strong shrink-0">
-                      <img src={URL.createObjectURL(image)} alt="Preview" className="w-full h-full object-cover" />
+                      <img src={imagePreviewUrl} alt="Preview" className="w-full h-full object-cover" />
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="text-sm text-content-primary truncate">{image.name}</p>
@@ -516,7 +527,7 @@ export default function NewProjectPage() {
                     </button>
 
                     {modelDropdownOpen && (
-                      <div className="absolute right-0 sm:left-0 sm:right-auto bottom-full mb-2 w-[260px] sm:w-[280px] max-w-[calc(100vw-2rem)] rounded-[var(--radius-card)] border border-line-strong bg-surface-900/98 backdrop-blur-2xl p-1.5 shadow-2xl z-50 flex flex-col gap-1 select-none animate-dropdown-in">
+                      <div className="absolute right-0 sm:left-0 sm:right-auto bottom-full mb-2 w-[260px] sm:w-[280px] max-w-[calc(100vw-2rem)] rounded-[var(--radius-card)] border border-line-strong bg-surface-900/98 backdrop-blur-2xl p-1.5 shadow-2xl z-50 flex flex-col gap-1 select-none animate-dropdown-in motion-reduce:animate-none">
                         {models.map(m => {
                           const isSelected = m.id === naiModel;
                           return (
@@ -593,7 +604,7 @@ export default function NewProjectPage() {
                   </button>
 
                   {dbDropdownOpen && (
-                    <div className="absolute right-0 sm:left-0 sm:right-auto bottom-full mb-2 w-full min-w-[175px] max-w-[calc(100vw-2rem)] max-h-none h-auto overflow-visible rounded-[var(--radius-card)] border border-line-strong bg-surface-900/98 backdrop-blur-2xl p-1.5 shadow-2xl z-50 flex flex-col gap-0.5 select-none animate-dropdown-in">
+                    <div className="absolute right-0 sm:left-0 sm:right-auto bottom-full mb-2 w-full min-w-[175px] max-w-[calc(100vw-2rem)] max-h-none h-auto overflow-visible rounded-[var(--radius-card)] border border-line-strong bg-surface-900/98 backdrop-blur-2xl p-1.5 shadow-2xl z-50 flex flex-col gap-0.5 select-none animate-dropdown-in motion-reduce:animate-none">
                       {[
                         { value: 'MSSQL', label: 'SQL Server' },
                         { value: 'PostgreSQL', label: 'PostgreSQL' },
@@ -637,7 +648,7 @@ export default function NewProjectPage() {
               >
                 {isGenerating || isClarifying ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-accent-on" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-accent-on" />
                     <span>{isClarifying ? t('newProjectPage.thinking') : t('newProjectPage.generating')}</span>
                   </>
                 ) : (
@@ -650,7 +661,7 @@ export default function NewProjectPage() {
             </div>
           </form>
         </div>
-      </main>
+      </div>
 
       {clarify && !planAnswers && (
         <ClarifyDialog

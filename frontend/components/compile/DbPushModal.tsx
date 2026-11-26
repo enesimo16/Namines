@@ -121,6 +121,9 @@ export default function DbPushModal({ open, onOpenChange, sqlScript }: DbPushMod
               <Database className="w-4.5 h-4.5 text-content-muted" strokeWidth={2} />
               Deploy to Live Database
             </Dialog.Title>
+            <Dialog.Description className="sr-only">
+              Test a database connection or deploy the generated SQL script to your target engine.
+            </Dialog.Description>
             <Dialog.Close asChild>
               <button className="w-7 h-7 flex items-center justify-center text-content-subtle hover:text-content-secondary hover:bg-white/[0.08] rounded-[var(--radius-control)] transition-colors cursor-pointer">
                 <X className="w-4 h-4" />

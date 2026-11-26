@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { LANDING_ENGINE_RELEASES as ENGINES } from '../../lib/dbEngines';
 import {
   Check,
   CheckCircle2,
@@ -198,15 +199,6 @@ const VERIFY_TIMES: Record<string, string> = {
   healthcare: '0.06s',
   workflow: '0.03s',
 };
-
-const ENGINES = [
-  'PostgreSQL 17',
-  'MySQL 8.4',
-  'SQLite 3',
-  'SQL Server 2022',
-  'Oracle DB 23ai',
-  'MariaDB 10.5',
-] as const;
 
 export default function ClickClickDone() {
   const [selectedBlueprint, setSelectedBlueprint] = useState<BlueprintOption>(BLUEPRINT_OPTIONS[0]!);

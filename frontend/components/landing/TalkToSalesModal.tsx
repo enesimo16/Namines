@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import api from '../../services/api';
 import { useToastStore } from '../../store/useToastStore';
+import { SALES_ENGINE_OPTIONS as ENGINES } from '../../lib/dbEngines';
 
 interface TalkToSalesModalProps {
   isOpen: boolean;
@@ -20,15 +21,6 @@ interface TalkToSalesModalProps {
 }
 
 const TEAM_SIZES = ['1-10 devs', '11-50 devs', '51-250 devs', '250+ enterprise'] as const;
-
-const ENGINES = [
-  'PostgreSQL (12-17)',
-  'MySQL (8.0+)',
-  'SQL Server (2019+)',
-  'Oracle Database',
-  'MariaDB (10.5+)',
-  'Multi-engine / Heterogeneous',
-] as const;
 
 export default function TalkToSalesModal({ isOpen, onClose }: TalkToSalesModalProps) {
   const [email, setEmail] = useState('');

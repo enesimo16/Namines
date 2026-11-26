@@ -44,18 +44,6 @@ const HOME_NAV_ITEMS: { id: string; labelKey: MessageKey }[] = [
   { id: 'security', labelKey: 'header.homeNav.security' },
 ];
 
-function formatRelativeTime(dateInput?: string | number | null): string {
-  if (!dateInput) return '';
-  const date = typeof dateInput === 'number' ? new Date(dateInput) : new Date(dateInput);
-  if (isNaN(date.getTime())) return '';
-  const now = new Date();
-  const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
-  if (diffSec < 60) return 'şimdi';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}d önce`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}s önce`;
-  return `${Math.floor(diffSec / 86400)}g önce`;
-}
-
 export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
@@ -104,6 +92,15 @@ export default function Header() {
   useEffect(() => {
     setIsMobileMenuOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const onEscape = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setIsMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [isMobileMenuOpen]);
 
   useEffect(() => {
     setIsApple(isMac());
@@ -327,8 +324,8 @@ export default function Header() {
             : 'bg-surface-800/85 border-line'
         }`}
       >
-        {/* Left — Logo + Project Info (balanced flex-1) */}
-        <div className="flex items-center gap-1.5 sm:gap-3 flex-1 justify-start min-w-0">
+        {/* Left — Logo + Project Info (balanced flex-1 on desktop, compact on tablet) */}
+        <div className="flex items-center gap-1.5 sm:gap-3 flex-1 md:flex-none lg:flex-1 justify-start min-w-0">
           <button
             onClick={handleLogoClick}
             className="shrink-0 flex items-center"
@@ -450,7 +447,7 @@ export default function Header() {
         </div>
 
         {/* Middle — Flow/Ground/Vault/Desk switcher or centered Project Title */}
-        <div className="flex items-end justify-center shrink-0 min-w-0 px-1 sm:px-2 z-10 relative h-full">
+        <div className="flex items-end justify-center flex-initial md:flex-1 min-w-0 px-1 sm:px-2 z-10 relative h-full">
           {pathname === '/new' ? (
             <div className="flex items-center h-full pb-2">
               <input
@@ -473,14 +470,14 @@ export default function Header() {
               />
             </div>
           ) : (
-            <div className="hidden md:flex items-end h-full">
+            <div className="hidden md:flex items-end justify-center w-full min-w-0 h-full">
               <WorkspaceNav />
             </div>
           )}
         </div>
 
         {/* Right — Actions */}
-        <div className="flex items-center gap-1 sm:gap-2 flex-1 justify-end min-w-0">
+        <div className="flex items-center gap-1 sm:gap-2 flex-1 md:flex-none lg:flex-1 justify-end min-w-0">
           {/* Mobile 3-Dots / Hamburger Menu Trigger */}
           <button
             type="button"
@@ -787,7 +784,7 @@ export default function Header() {
                     setIsMobileMenuOpen(false);
                     showToast(t('header.loggedOut'), 'info');
                   }}
-                  className="w-full flex items-center justify-center gap-2 p-2.5 rounded-[var(--radius-control)] bg-surface-800 hover:bg-surface-700 border border-line text-xs font-medium text-danger-text hover:text-danger transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-center gap-2 p-2.5 rounded-[var(--radius-control)] bg-surface-800 hover:bg-surface-700 border border-line text-xs font-medium text-danger-text hover:text-danger-text transition-colors cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>{t('header.logOut')} ({user?.username})</span>

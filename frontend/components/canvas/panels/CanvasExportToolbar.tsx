@@ -362,6 +362,7 @@ export default function CanvasExportToolbar() {
       <div id="canvas-toolbar" ref={dialRef} className="fixed bottom-[72px] left-3 lg:bottom-6 lg:left-6 z-50 select-none">
         {/* ── Zengin Shopify Polaris Toolkit Menü Çekmecesi (Scrollsuz, hizalı, yan flyout destekli) ── */}
         <div
+          inert={!isDialOpen ? true : undefined}
           className={`absolute bottom-[50px] left-0 w-[calc(100vw-24px)] sm:w-[340px] flex flex-col rounded-[var(--radius-modal)] bg-surface-900/98 border border-line-strong backdrop-blur-2xl shadow-2xl overflow-visible z-popover transition-all duration-200 ${
             isDialOpen
               ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto'
@@ -678,6 +679,7 @@ export default function CanvasExportToolbar() {
 
                 {/* Yanda Açılan (Side Flyout) Alt Menü */}
                 <div
+                  inert={!isExportFlyoutOpen ? true : undefined}
                   className={`${
                     isExportFlyoutOpen
                       ? 'block sm:opacity-100 sm:scale-100 sm:pointer-events-auto'

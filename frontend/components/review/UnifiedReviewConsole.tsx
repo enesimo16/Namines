@@ -423,7 +423,7 @@ export default function UnifiedReviewConsole({ initialCrId }: UnifiedReviewConso
                   <t.icon className={`w-3.5 h-3.5 ${mainTab === t.id ? 'text-namines-teal-vibrant' : 'text-content-muted'}`} />
                   <span>{t.label}</span>
                   {t.count !== undefined && (
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-surface-700 text-content-muted">
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-surface-700 text-content-muted">
                       {t.count}
                     </span>
                   )}
@@ -542,7 +542,7 @@ export default function UnifiedReviewConsole({ initialCrId }: UnifiedReviewConso
                           <t.icon className={`w-3.5 h-3.5 ${reviewSubTab === t.id ? 'text-namines-teal-vibrant' : 'text-content-muted'}`} />
                           <span>{t.label}</span>
                           {t.badge && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-danger-text/20 text-danger-text">
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-danger-text/20 text-danger-text">
                               {t.badge}
                             </span>
                           )}
@@ -997,7 +997,7 @@ export default function UnifiedReviewConsole({ initialCrId }: UnifiedReviewConso
                             <div className="flex items-center gap-2">
                               <p className="text-xs font-bold text-content-primary truncate">{r.title || 'Schema Update'}</p>
                               {isSelected && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-namines-teal-vibrant/20 text-namines-teal-vibrant">
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-namines-teal-vibrant/20 text-namines-teal-vibrant">
                                   Viewing
                                 </span>
                               )}
