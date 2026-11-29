@@ -29,8 +29,17 @@ public sealed class AiUsageTracker : IAiUsageTracker
     public bool HasMeasurement => Volatile.Read(ref _measurements) > 0;
 
     private int _servedWithoutModel;
+    private string? _lastModelUsed;
 
     public void RecordServedWithoutModel() => Interlocked.Exchange(ref _servedWithoutModel, 1);
 
     public bool ServedWithoutModel => Volatile.Read(ref _servedWithoutModel) == 1;
+
+    public void RecordModel(string model)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return;
+        Volatile.Write(ref _lastModelUsed, model.Trim());
+    }
+
+    public string? LastModelUsed => Volatile.Read(ref _lastModelUsed);
 }

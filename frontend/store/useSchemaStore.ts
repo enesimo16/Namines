@@ -164,7 +164,7 @@ interface SchemaState {
   addPromptToHistory: (prompt: string) => void;
   recordGenerationSource: (prompt: string, answers: Record<string, string> | null) => void;
   loadFromSchema: (schema: DatabaseSchema, nodePositions?: Record<string, { x: number; y: number }>, preserveProjectName?: boolean) => void;
-  applyRevision: (partialSchema: DatabaseSchema) => void;
+  applyRevision: (partialSchema: DatabaseSchema, options?: { replaceFullSchema?: boolean }) => void;
   /** Mevcut node/edge kümesini dagre ile yeniden dizer (bkz. lib/autoLayout.ts).
    *  Manuel "Tidy Up" tetikleyicisi — geri alınabilir (undo geçmişine yazar). */
   autoLayout: () => void;
@@ -337,59 +337,111 @@ export const useSchemaStore = create<SchemaState>()(
         set({ schema: normalizedSchema, nodes: restoredNodes, edges, projectName: newProjectName });
       },
 
-      applyRevision: (partialSchema) => {
+      applyRevision: (partialSchema, options) => {
         const state = get();
         if (!state.schema) return;
 
-        const updatedTables = [...state.schema.tables];
-        (partialSchema.tables ?? []).forEach(t => {
-          const idx = updatedTables.findIndex(et => et.id === t.id || et.name.toLowerCase() === t.name.toLowerCase());
-          if (idx !== -1) updatedTables[idx] = t;
-          else updatedTables.push(t);
-        });
+        const replaceFull = options?.replaceFullSchema === true;
+        const stampOrPreserve = <T extends { id?: string; stableUuid?: string }>(
+          incoming: T[],
+          existing: T[],
+          match: (a: T, b: T) => boolean,
+        ): T[] =>
+          incoming.map(item => {
+            const matched = existing.find(e => match(e, item));
+            const stableUuid = item.stableUuid || matched?.stableUuid || genId();
+            return { ...item, stableUuid };
+          });
 
-        const updatedRelations = [...state.schema.relations];
-        (partialSchema.relations ?? []).forEach(r => {
-          const idx = updatedRelations.findIndex(er => er.id === r.id);
-          if (idx !== -1) updatedRelations[idx] = r;
-          else updatedRelations.push(r);
-        });
+        let updatedTables: SchemaTable[];
+        let updatedRelations: SchemaRelation[];
+        let updatedTriggers: SchemaTrigger[];
+        let updatedProcedures: SchemaStoredProcedure[];
+        let updatedEnums: SchemaEnum[];
 
-        const updatedTriggers = (state.schema.triggers ?? []).map(t =>
-          t.stableUuid ? t : { ...t, stableUuid: genId() }
-        );
-        (partialSchema.triggers ?? []).forEach(trg => {
-          const normalized = trg.stableUuid ? trg : { ...trg, stableUuid: genId() };
-          const idx = updatedTriggers.findIndex(et =>
-            et.id === normalized.id ||
-            (et.tableId === normalized.tableId && et.timing === normalized.timing && et.event === normalized.event && et.targetEngine === normalized.targetEngine)
+        if (replaceFull) {
+          // Tam L0+L1 revizyonunda sunucu şeması otoritedir: `drop table` / `drop fk`
+          // ile silinen öğeler canvas'tan kalkar, kalanların stableUuid/konumları korunur.
+          updatedTables = (partialSchema.tables ?? []).map(t => {
+            const prev = state.schema!.tables.find(
+              et => et.id === t.id ||
+                (et.stableUuid && t.stableUuid && et.stableUuid === t.stableUuid) ||
+                et.name.toLowerCase() === t.name.toLowerCase(),
+            );
+            return {
+              ...t,
+              stableUuid: t.stableUuid || prev?.stableUuid || genId(),
+            };
+          });
+          updatedRelations = [...(partialSchema.relations ?? [])];
+          updatedTriggers = stampOrPreserve(
+            partialSchema.triggers ?? [],
+            state.schema.triggers ?? [],
+            (a, b) => a.id === b.id ||
+              (a.tableId === b.tableId && a.timing === b.timing && a.event === b.event && a.targetEngine === b.targetEngine),
           );
-          if (idx !== -1) updatedTriggers[idx] = { ...normalized, stableUuid: updatedTriggers[idx].stableUuid || normalized.stableUuid };
-          else updatedTriggers.push(normalized);
-        });
-
-        const updatedProcedures = (state.schema.storedProcedures ?? []).map(p =>
-          p.stableUuid ? p : { ...p, stableUuid: genId() }
-        );
-        (partialSchema.storedProcedures ?? []).forEach(sp => {
-          const normalized = sp.stableUuid ? sp : { ...sp, stableUuid: genId() };
-          const idx = updatedProcedures.findIndex(ep =>
-            ep.id === normalized.id ||
-            (ep.name.toLowerCase() === normalized.name.toLowerCase() && ep.targetEngine === normalized.targetEngine)
+          updatedProcedures = stampOrPreserve(
+            partialSchema.storedProcedures ?? [],
+            state.schema.storedProcedures ?? [],
+            (a, b) => a.id === b.id ||
+              (a.name.toLowerCase() === b.name.toLowerCase() && a.targetEngine === b.targetEngine),
           );
-          if (idx !== -1) updatedProcedures[idx] = { ...normalized, stableUuid: updatedProcedures[idx].stableUuid || normalized.stableUuid };
-          else updatedProcedures.push(normalized);
-        });
+          updatedEnums = stampOrPreserve(
+            partialSchema.enums ?? [],
+            state.schema.enums ?? [],
+            (a, b) => a.name.toLowerCase() === b.name.toLowerCase(),
+          );
+        } else {
+          updatedTables = [...state.schema.tables];
+          (partialSchema.tables ?? []).forEach(t => {
+            const idx = updatedTables.findIndex(et => et.id === t.id || et.name.toLowerCase() === t.name.toLowerCase());
+            if (idx !== -1) updatedTables[idx] = t;
+            else updatedTables.push(t);
+          });
 
-        const updatedEnums = (state.schema.enums ?? []).map(e =>
-          e.stableUuid ? e : { ...e, stableUuid: genId() }
-        );
-        (partialSchema.enums ?? []).forEach(en => {
-          const normalized = en.stableUuid ? en : { ...en, stableUuid: genId() };
-          const idx = updatedEnums.findIndex(ee => ee.name.toLowerCase() === normalized.name.toLowerCase());
-          if (idx !== -1) updatedEnums[idx] = { ...normalized, stableUuid: updatedEnums[idx].stableUuid || normalized.stableUuid };
-          else updatedEnums.push(normalized);
-        });
+          updatedRelations = [...state.schema.relations];
+          (partialSchema.relations ?? []).forEach(r => {
+            const idx = updatedRelations.findIndex(er => er.id === r.id);
+            if (idx !== -1) updatedRelations[idx] = r;
+            else updatedRelations.push(r);
+          });
+
+          updatedTriggers = (state.schema.triggers ?? []).map(t =>
+            t.stableUuid ? t : { ...t, stableUuid: genId() }
+          );
+          (partialSchema.triggers ?? []).forEach(trg => {
+            const normalized = trg.stableUuid ? trg : { ...trg, stableUuid: genId() };
+            const idx = updatedTriggers.findIndex(et =>
+              et.id === normalized.id ||
+              (et.tableId === normalized.tableId && et.timing === normalized.timing && et.event === normalized.event && et.targetEngine === normalized.targetEngine)
+            );
+            if (idx !== -1) updatedTriggers[idx] = { ...normalized, stableUuid: updatedTriggers[idx].stableUuid || normalized.stableUuid };
+            else updatedTriggers.push(normalized);
+          });
+
+          updatedProcedures = (state.schema.storedProcedures ?? []).map(p =>
+            p.stableUuid ? p : { ...p, stableUuid: genId() }
+          );
+          (partialSchema.storedProcedures ?? []).forEach(sp => {
+            const normalized = sp.stableUuid ? sp : { ...sp, stableUuid: genId() };
+            const idx = updatedProcedures.findIndex(ep =>
+              ep.id === normalized.id ||
+              (ep.name.toLowerCase() === normalized.name.toLowerCase() && ep.targetEngine === normalized.targetEngine)
+            );
+            if (idx !== -1) updatedProcedures[idx] = { ...normalized, stableUuid: updatedProcedures[idx].stableUuid || normalized.stableUuid };
+            else updatedProcedures.push(normalized);
+          });
+
+          updatedEnums = (state.schema.enums ?? []).map(e =>
+            e.stableUuid ? e : { ...e, stableUuid: genId() }
+          );
+          (partialSchema.enums ?? []).forEach(en => {
+            const normalized = en.stableUuid ? en : { ...en, stableUuid: genId() };
+            const idx = updatedEnums.findIndex(ee => ee.name.toLowerCase() === normalized.name.toLowerCase());
+            if (idx !== -1) updatedEnums[idx] = { ...normalized, stableUuid: updatedEnums[idx].stableUuid || normalized.stableUuid };
+            else updatedEnums.push(normalized);
+          });
+        }
 
         const newSchema: DatabaseSchema = {
           ...state.schema,
@@ -401,11 +453,24 @@ export const useSchemaStore = create<SchemaState>()(
         };
         const { nodes: newNodes, edges: newEdges } = schemaToFlow(newSchema);
         const finalNodes = newNodes.map(n => {
-          const ex = state.nodes.find(en => en.id === n.id);
+          const tbl = (n.data as { table?: SchemaTable } | undefined)?.table;
+          const ex = state.nodes.find(en => {
+            if (en.id === n.id) return true;
+            const prevTbl = (en.data as { table?: SchemaTable } | undefined)?.table;
+            if (!tbl || !prevTbl) return false;
+            if (tbl.stableUuid && prevTbl.stableUuid && tbl.stableUuid === prevTbl.stableUuid) return true;
+            return prevTbl.name.toLowerCase() === tbl.name.toLowerCase();
+          });
           return ex ? { ...n, position: ex.position } : n;
         });
 
-        set({ schema: newSchema, nodes: finalNodes, edges: newEdges });
+        set({
+          _past: [...state._past, { schema: state.schema, nodes: state.nodes }].slice(-HISTORY_LIMIT),
+          _future: [],
+          schema: newSchema,
+          nodes: finalNodes,
+          edges: newEdges,
+        });
       },
 
       onNodesChange: (changes) => set({ nodes: applyNodeChanges(changes, get().nodes) }),

@@ -259,7 +259,7 @@ GatewayRpcRequest {Arguments:List<String>, ConnectionString:String, DbType:Strin
 GatewaySortDirection enum{Asc=0,Desc=1}
 GatewayUpdateRequest {ConnectionString:String, DbType:String, PkColumn:String, PkValue:String, ProjectId:String, TableName:String, Values:Dictionary<String,String>}
 GatewayWriteKind enum{Create=0,Update=1,Delete=2,Import=3,Rpc=4,Sql=5,Read=6}
-GenerateRequest {AIProvider:String, Advanced:Boolean, Answers:String, ApiSpecUrl:String, DbType:DatabaseType, Image:IFormFile, ModelName:String, Prompt:String}
+GenerateRequest {AIProvider:String, Advanced:Boolean, Answers:String, ApiSpecUrl:String, CodeFilesJson:String, DbType:DatabaseType, GithubBranch:String, GithubRepoUrl:String, Image:IFormFile, ModelName:String, ObservedJsonResponsesJson:String, Prompt:String}
 InferShapesRequest {Responses:List<ObservedResponse>}
 IntrospectRequest {ConnectionString:String, DbType:String}
 LaunchRequest {DdlScript:String, ProjectId:String, Provider:String}
@@ -282,7 +282,7 @@ ReferentialAction enum{NoAction=0,Restrict=1,Cascade=2,SetNull=3,SetDefault=4}
 RegisterRequestDto {CompanyName:String, Email:String, Password:String, Type:String, Username:String}
 ResetQuotaDto {BonusPoints:Int32?, ResetToZero:Boolean}
 RestoreBackupRequest {ConfirmDatabaseName:String, Tables:IReadOnlyList<String>}
-ReviseRequest {AIProvider:String, Enums:List<SchemaEnum>, ExistingRelations:List<SchemaRelation>, ModelName:String, RevisionPrompt:String, SelectedTables:List<SchemaTable>, StoredProcedures:List<SchemaStoredProcedure>, Triggers:List<SchemaTrigger>}
+ReviseRequest {AIProvider:String, AllTables:List<SchemaTable>, DbType:DatabaseType?, Enums:List<SchemaEnum>, ExistingRelations:List<SchemaRelation>, ModelName:String, RevisionPrompt:String, SelectedTables:List<SchemaTable>, StoredProcedures:List<SchemaStoredProcedure>, Triggers:List<SchemaTrigger>}
 SaveQueryRequest {Name:String, ProjectId:String, Sql:String}
 SaveScheduleRequest {Cadence:String, DayOfWeek:Int32?, Enabled:Boolean, HourUtc:Int32, RetainCount:Int32}
 ScanAffectedCodeRequest {Files:List<CodeFileInput>}

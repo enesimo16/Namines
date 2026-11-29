@@ -40,4 +40,10 @@ public interface IAiUsageTracker
 
     /// <summary><see cref="RecordServedWithoutModel"/> en az bir kez çağrıldı mı?</summary>
     bool ServedWithoutModel { get; }
+
+    /// <summary>Sağlayıcı katmanında bu istekte son kullanılan upstream model adı.</summary>
+    void RecordModel(string model) { }
+
+    /// <summary>Bu istekte kaydedilen son upstream model adı (yoksa null).</summary>
+    string? LastModelUsed => null;
 }

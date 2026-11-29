@@ -134,6 +134,83 @@ public sealed record CancellationBacklog(int Total, int Stuck, IReadOnlyList<Pen
 
 public sealed record TokenDayRow(DateTime Date, long Tokens);
 
+/// <summary>
+/// AI çağrı olaylarının (<see cref="UsageResource.AiCall"/>) kalıcı model ve gelişmiş mod dağılımı.
+/// </summary>
+public sealed record AiUsageBreakdown(
+    IReadOnlyDictionary<string, int> ModelDistribution,
+    int TotalCalls,
+    int AdvancedCalls);
+
+/// <summary>
+/// <c>UsageEvent.Context</c> sütunu için şema göçü gerektirmeyen kompakt telemetri kodlayıcı:
+/// <c>feature=&lt;name&gt;;model=&lt;upstream&gt;;advanced=0|1</c>.
+/// Eski düz etiketler (<c>"query/nl"</c> gibi) geriye dönük uyumlu okunur.
+/// </summary>
+public static class AiUsageContextCodec
+{
+    private const int MaxContextLength = 250;
+
+    public static string Encode(string? feature, string? model, bool advanced)
+    {
+        var cleanFeature = Sanitize(feature, 60);
+        var cleanModel = Sanitize(model, 120);
+        var parts = new List<string>(3);
+        if (!string.IsNullOrEmpty(cleanFeature))
+            parts.Add("feature=" + cleanFeature);
+        if (!string.IsNullOrEmpty(cleanModel))
+            parts.Add("model=" + cleanModel);
+        parts.Add(advanced ? "advanced=1" : "advanced=0");
+
+        var encoded = string.Join(';', parts);
+        return encoded.Length <= MaxContextLength ? encoded : encoded[..MaxContextLength];
+    }
+
+    public static (string? Feature, string? Model, bool Advanced) Parse(string? context)
+    {
+        if (string.IsNullOrWhiteSpace(context))
+            return (null, null, false);
+
+        string? feature = null;
+        string? model = null;
+        var advanced = false;
+        var hasStructuredPair = false;
+
+        foreach (var segment in context.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var eq = segment.IndexOf('=');
+            if (eq <= 0) continue;
+
+            hasStructuredPair = true;
+            var key = segment[..eq].Trim();
+            var value = segment[(eq + 1)..].Trim();
+
+            if (string.Equals(key, "feature", StringComparison.OrdinalIgnoreCase))
+                feature = string.IsNullOrEmpty(value) ? null : value;
+            else if (string.Equals(key, "model", StringComparison.OrdinalIgnoreCase))
+                model = string.IsNullOrEmpty(value) ? null : value;
+            else if (string.Equals(key, "advanced", StringComparison.OrdinalIgnoreCase))
+                advanced = value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (!hasStructuredPair)
+            return (context.Trim(), null, false);
+
+        return (feature, model, advanced);
+    }
+
+    private static string Sanitize(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var cleaned = value.Trim()
+            .Replace(';', '_')
+            .Replace('=', '_')
+            .Replace('\r', ' ')
+            .Replace('\n', ' ');
+        return cleaned.Length <= maxLength ? cleaned : cleaned[..maxLength];
+    }
+}
+
 /// <summary>Plan, abonelik ve kota okumaları. Kimlik tablolarına dokunmaz; kullanıcı bilgisi için <see cref="IIdentityDirectory"/>.</summary>
 public interface IBillingAccounts
 {
@@ -180,6 +257,10 @@ public interface IBillingAccounts
 
     /// <summary>AI çağrı olayları gün gün; <c>Tokens</c> alanı olay SAYISIDIR.</summary>
     Task<IReadOnlyList<TokenDayRow>> ListUsageCallsPerDayAsync(DateTime fromUtc, DateTime toUtc, CancellationToken ct = default);
+
+    /// <summary>Tarih aralığındaki AI çağrı olaylarından model ve gelişmiş mod dağılımını çıkarır.</summary>
+    Task<AiUsageBreakdown> GetAiUsageBreakdownAsync(DateTime fromUtc, DateTime toUtc, CancellationToken ct = default)
+        => Task.FromResult(new AiUsageBreakdown(new Dictionary<string, int>(), 0, 0));
 
     Task<IReadOnlyList<QuotaRow>> ListTopQuotaUsersAsync(int take, CancellationToken ct = default);
 

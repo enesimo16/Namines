@@ -196,6 +196,7 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
             var root = doc.RootElement;
             // Token maliyeti yanıt kesilmiş olsa bile kaydedilmeli ki kota kaçırmasın.
             var (promptTok, completionTok) = ExtractAndRecordUsage(root);
+            _usage?.RecordModel(model);
             var text = GroqResponseReader.ReadContentOrPartial(
                 root, maxTokens, request.AllowPartialOnTruncation, out var isTruncated);
 
@@ -286,6 +287,7 @@ public sealed class OpenAiCompatibleLlmEngine : ILlmCompletionEngine, IAgentChat
         using var doc = await SendWithRetryAsync(provider, payload, cancellationToken).ConfigureAwait(false);
         var root = doc.RootElement;
         ExtractAndRecordUsage(root);
+        _usage?.RecordModel(model);
 
         var content = GroqResponseReader.ReadContentOrThrow(root, maxTokens);
         var toolCalls = new List<AgentToolCall>();

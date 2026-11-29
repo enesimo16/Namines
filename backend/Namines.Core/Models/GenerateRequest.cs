@@ -41,6 +41,24 @@ public class GenerateRequest
     /// düzeltmek için ek tur (yani kota) harcamaması.
     /// </summary>
     public bool Advanced { get; set; }
+
+    /// <summary>İsteğe bağlı GitHub depo adresi (çoklu-kaynak şema çıkarımı).</summary>
+    public string? GithubRepoUrl { get; set; }
+
+    /// <summary>İsteğe bağlı GitHub dal adı.</summary>
+    public string? GithubBranch { get; set; }
+
+    /// <summary>
+    /// Dosya yolu → kaynak kod eşlemesi içeren JSON nesnesi (<c>Dictionary&lt;string, string&gt;</c>).
+    /// EF/Prisma/SQL/TypeScript modellerinden şema çıkarımı için kullanılır.
+    /// </summary>
+    public string? CodeFilesJson { get; set; }
+
+    /// <summary>
+    /// Gözlemlenen API JSON yanıtlarının JSON dizisi
+    /// (<c>[{"endpoint":"/api/orders","body":"{...}"}]</c>).
+    /// </summary>
+    public string? ObservedJsonResponsesJson { get; set; }
 }
 
 /// <param name="Prompt">Kullanıcının ilk cümlesi.</param>

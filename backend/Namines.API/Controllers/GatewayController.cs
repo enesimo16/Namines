@@ -1226,7 +1226,12 @@ public class GatewayController : ControllerBase
                 CancellationToken.None);
         }
 
-        await _usage.RecordAsync(key.CreatedByUserId!, UsageResource.AiCall, 1, "query/nl", cancellationToken);
+        await _usage.RecordAsync(
+            key.CreatedByUserId!,
+            UsageResource.AiCall,
+            1,
+            AiUsageContextCodec.Encode("query/nl", _aiUsage?.LastModelUsed, advanced: false),
+            cancellationToken);
 
         // Model "cevaplayamıyorum" diyebilmeli: uyduran bir sorgu, boş dönenden
         // çok daha kötüdür çünkü kullanıcı sonucun doğru olduğunu sanır.

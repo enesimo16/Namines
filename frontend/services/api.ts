@@ -106,7 +106,21 @@ export const schemaService = {
    * kullanıyor; tekrarı önlemek için ayrı bir dosyaya taşındı, aşağıdaki
    * generateSchema de bunu çağırıyor.
    */
-  buildGenerateFormData: (prompt: string, dbType: string, naiModel: string, image?: File | null, apiSpecUrl?: string, answers?: Record<string, string>, advanced?: boolean): FormData => {
+  buildGenerateFormData: (
+    prompt: string,
+    dbType: string,
+    naiModel: string,
+    image?: File | null,
+    apiSpecUrl?: string,
+    answers?: Record<string, string>,
+    advanced?: boolean,
+    multiSource?: {
+      githubRepoUrl?: string;
+      githubBranch?: string;
+      codeFiles?: Record<string, string>;
+      observedJsonResponses?: Array<{ endpoint: string; body?: string; bodyJson?: string }>;
+    },
+  ): FormData => {
     const formData = new FormData();
     formData.append('Prompt', prompt);
     formData.append('DbType', dbType);
@@ -123,11 +137,50 @@ export const schemaService = {
     // Cevaplanmayan sorular sunucuda VARSAYILANIYLA dolduruluyor, bos
     // gonderilmeleri isteği düşürmüyor.
     if (answers && Object.keys(answers).length > 0) formData.append('Answers', JSON.stringify(answers));
+    if (multiSource?.githubRepoUrl) formData.append('GithubRepoUrl', multiSource.githubRepoUrl);
+    if (multiSource?.githubBranch) formData.append('GithubBranch', multiSource.githubBranch);
+    if (multiSource?.codeFiles && Object.keys(multiSource.codeFiles).length > 0) {
+      formData.append('CodeFilesJson', JSON.stringify(multiSource.codeFiles));
+    }
+    if (multiSource?.observedJsonResponses && multiSource.observedJsonResponses.length > 0) {
+      const normalizedResponses = multiSource.observedJsonResponses
+        .map((item) => ({
+          endpoint: item.endpoint,
+          body: item.body ?? item.bodyJson ?? '',
+        }))
+        .filter((item) => item.endpoint && item.body);
+      if (normalizedResponses.length > 0) {
+        formData.append('ObservedJsonResponsesJson', JSON.stringify(normalizedResponses));
+      }
+    }
     return formData;
   },
 
-  generateSchema: async (prompt: string, dbType: string, naiModel: string, image?: File | null, apiSpecUrl?: string, answers?: Record<string, string>): Promise<DatabaseSchema> => {
-    const formData = schemaService.buildGenerateFormData(prompt, dbType, naiModel, image, apiSpecUrl, answers);
+  generateSchema: async (
+    prompt: string,
+    dbType: string,
+    naiModel: string,
+    image?: File | null,
+    apiSpecUrl?: string,
+    answers?: Record<string, string>,
+    advanced?: boolean,
+    multiSource?: {
+      githubRepoUrl?: string;
+      githubBranch?: string;
+      codeFiles?: Record<string, string>;
+      observedJsonResponses?: Array<{ endpoint: string; body?: string; bodyJson?: string }>;
+    },
+  ): Promise<DatabaseSchema> => {
+    const formData = schemaService.buildGenerateFormData(
+      prompt,
+      dbType,
+      naiModel,
+      image,
+      apiSpecUrl,
+      answers,
+      advanced,
+      multiSource,
+    );
     const response = await api.post<DatabaseSchema | { schema?: DatabaseSchema }>('/schema/generate', formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
@@ -140,6 +193,7 @@ export const schemaService = {
     prompt: string,
     naiModel: string,
     options?: {
+      allTables?: SchemaTable[];
       triggers?: SchemaTrigger[];
       storedProcedures?: SchemaStoredProcedure[];
       enums?: SchemaEnum[];
@@ -149,11 +203,13 @@ export const schemaService = {
     const response = await api.post<DatabaseSchema>('/schema/revise', {
       revisionPrompt: prompt,
       selectedTables,
+      ...(options?.allTables ? { allTables: options.allTables } : {}),
       existingRelations,
       triggers: options?.triggers ?? [],
       storedProcedures: options?.storedProcedures ?? [],
       enums: options?.enums ?? [],
       aiProvider: options?.dbType ? `Groq:${options.dbType}` : 'Groq',
+      ...(options?.dbType ? { dbType: options.dbType } : {}),
       modelName: naiModel
     });
     return response.data;

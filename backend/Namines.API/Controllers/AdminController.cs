@@ -551,13 +551,16 @@ public class AdminController : ControllerBase
             serverDistribution[db] = serverDistribution.GetValueOrDefault(db, 0) + 1;
         }
 
-        // Model bazında kullanım henüz ölçülmüyor: uydurma dağılım yerine boş döner
-        // (arayüz alanı zaten opsiyonel işliyor).
-        var modelDistribution = new Dictionary<string, int>();
+        // Kalıcı AI çağrı olaylarından (UsageEvents Resource=AiCall, Context=feature=...;model=...;advanced=...)
+        // model dağılımı ve gelişmiş mod oranı hesaplanır.
+        var breakdown = await _billing.GetAiUsageBreakdownAsync(filterStartDate, filterEndDate);
+        var modelDistribution = breakdown.ModelDistribution;
 
-        // Gelişmiş AI tercihi kullanımı ölçülmüyor: toplam gerçek AI çağrısı döner, oran bilinmiyor (0).
-        var totalPrompts = totalAiCalls;
-        var advancedUsed = 0;
+        var totalPrompts = Math.Max(totalAiCalls, breakdown.TotalCalls);
+        var advancedUsed = breakdown.AdvancedCalls;
+        var ratioPercent = totalPrompts > 0
+            ? Math.Round(advancedUsed * 100.0 / totalPrompts, 1)
+            : 0.0;
 
         // En çok tüketen kullanıcılar
         var topQuotas = await _billing.ListTopQuotaUsersAsync(5);
@@ -584,7 +587,7 @@ public class AdminController : ControllerBase
             {
                 totalPrompts,
                 advancedCount = advancedUsed,
-                ratioPercent = 0.0
+                ratioPercent
             },
             topUsers
         });

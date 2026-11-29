@@ -38,6 +38,7 @@ public sealed class RelationWeaverSubAgent : ISubAgent<OrchestrationWorkspace, I
             foreach (var col in srcTable.Columns)
             {
                 if (col.IsPK) continue;
+                if (workspace.ExplicitlyDroppedForeignKeys.Contains($"{srcTable.Name}.{col.Name}")) continue;
                 if (!TryExtractTargetStem(col.Name, out var stem)) continue;
                 if (!TryResolveTarget(targetsByKey, stem, srcTable.Id, out var targetTable, out var targetPk)) continue;
 

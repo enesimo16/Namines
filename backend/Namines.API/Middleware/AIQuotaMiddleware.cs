@@ -1,9 +1,13 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Namines.AI.Application;
+using Namines.AI.Domain;
 using Namines.BuildingBlocks.Contracts;
+using Namines.Core.Analysis;
+using Namines.Core.Interfaces;
 using Namines.Core.Models.Auth;
 using System;
+using System.Linq;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Threading;
@@ -103,8 +107,12 @@ namespace Namines.API.Middleware
             if (feature.SelfReserving)
             {
                 await _next(context);
-                if (context.Response.StatusCode >= 200 && context.Response.StatusCode < 300 && !quotaService.HasReservedInScope)
-                    await quotaService.ConsumeAsync(userId, estTokens);
+                if (context.Response.StatusCode >= 200 && context.Response.StatusCode < 300)
+                {
+                    if (!quotaService.HasReservedInScope)
+                        await quotaService.ConsumeAsync(userId, estTokens);
+                    await RecordAiCallTelemetryAsync(context, userId, feature);
+                }
                 return;
             }
 
@@ -125,15 +133,59 @@ namespace Namines.API.Middleware
             {
                 await quotaService.RefundAsync(userId, estTokens, CancellationToken.None);
             }
-            else if (ActualTokens(context) is int actualTokens && actualTokens != estTokens)
+            else
             {
+                var actualTokens = ActualTokens(context);
                 // 0 = uç modele gitmediğini açıkça söyledi: rezervasyonun tamamı iade. (Billing'in ReconcileAsync'i 0'ı
                 // bilinçli olarak "bilgi yok" sayar; o savunmayı gevşetmek yerine açık sinyal burada iadeye çevrilir.)
                 if (actualTokens == 0)
+                {
                     await quotaService.RefundAsync(userId, estTokens, CancellationToken.None);
+                }
                 else
-                    // Gerçek kullanım biliniyorsa tahmin gerçeğe çekilir (fazla ayrılan iade, eksik ayrılan eklenir).
-                    await quotaService.ReconcileAsync(userId, estTokens, actualTokens, CancellationToken.None);
+                {
+                    if (actualTokens is int measured && measured != estTokens)
+                        // Gerçek kullanım biliniyorsa tahmin gerçeğe çekilir (fazla ayrılan iade, eksik ayrılan eklenir).
+                        await quotaService.ReconcileAsync(userId, estTokens, measured, CancellationToken.None);
+
+                    await RecordAiCallTelemetryAsync(context, userId, feature);
+                }
+            }
+        }
+
+        private static async Task RecordAiCallTelemetryAsync(HttpContext context, string userId, AiFeature feature)
+        {
+            if (context.Items.TryGetValue("FallbackToLocal", out var fb) && fb is true)
+                return;
+            if (ActualTokens(context) == 0)
+                return;
+
+            var usageMeter = context.RequestServices.GetService<IUsageMeter>();
+            if (usageMeter is null)
+                return;
+
+            var tracker = context.RequestServices.GetService<IAiUsageTracker>();
+            var model = !string.IsNullOrWhiteSpace(tracker?.LastModelUsed)
+                ? tracker.LastModelUsed
+                : context.Request.Headers["X-Ai-Model"].FirstOrDefault();
+
+            var rawSettings = context.Request.Headers["X-Ai-Settings"].FirstOrDefault();
+            var settingsAdvanced = !string.IsNullOrWhiteSpace(rawSettings) &&
+                                   !Equals(AiAdvancedSettings.Parse(rawSettings), AiAdvancedSettings.Default);
+            var routeAdvanced = context.Items.TryGetValue("AiAdvancedMode", out var adv) && adv is true;
+
+            try
+            {
+                await usageMeter.RecordAsync(
+                    userId,
+                    UsageResource.AiCall,
+                    1,
+                    AiUsageContextCodec.Encode(feature.Name, model, settingsAdvanced || routeAdvanced),
+                    CancellationToken.None);
+            }
+            catch
+            {
+                // Telemetri kaydı başarısız olursa tamamlanmış 2xx AI yanıtını düşürme.
             }
         }
 

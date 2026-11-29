@@ -63,22 +63,36 @@ public sealed class UnifiedAiService : IAIService
             }
         }
 
-        var sourceKind = imageBytes is { Length: > 0 }
-            ? SchemaInputSourceKind.WhiteboardImage
-            : !string.IsNullOrWhiteSpace(request.ApiSpecUrl)
-                ? SchemaInputSourceKind.OpenApiOrGraphQl
-                : SchemaInputSourceKind.PromptOnly;
+        var codeFiles = GenerateRequestSourceParser.ParseCodeFiles(request.CodeFilesJson);
+        var observedResponses = GenerateRequestSourceParser.ParseObservedResponses(request.ObservedJsonResponsesJson);
+        var githubRepoUrl = string.IsNullOrWhiteSpace(request.GithubRepoUrl) ? null : request.GithubRepoUrl.Trim();
+        var githubBranch = string.IsNullOrWhiteSpace(request.GithubBranch) ? null : request.GithubBranch.Trim();
+
+        var sourceKind = GenerateRequestSourceParser.DetermineSourceKind(
+            hasImage: imageBytes is { Length: > 0 },
+            githubRepoUrl: githubRepoUrl,
+            codeFiles: codeFiles,
+            observedResponses: observedResponses,
+            apiSpecUrl: request.ApiSpecUrl);
+
+        var prompt = string.IsNullOrWhiteSpace(request.Prompt) && sourceKind != SchemaInputSourceKind.PromptOnly
+            ? GenerateRequestSourceParser.DefaultMultiSourcePrompt
+            : request.Prompt;
 
         var providerHint = !string.IsNullOrWhiteSpace(_forcedProviderHint)
             ? _forcedProviderHint
             : request.AIProvider;
 
         var task = new OrchestrationTaskInput(
-            Prompt: request.Prompt,
+            Prompt: prompt,
             Engine: request.DbType,
             SourceKind: sourceKind,
             ClarifyingAnswers: answers,
+            CodeFiles: codeFiles,
+            ObservedJsonResponses: observedResponses,
             ApiSpecUrl: request.ApiSpecUrl,
+            GithubRepoUrl: githubRepoUrl,
+            GithubBranch: githubBranch,
             ModelHint: string.IsNullOrWhiteSpace(request.ModelName) ? null : request.ModelName,
             ProviderHint: string.IsNullOrWhiteSpace(providerHint) ? null : providerHint,
             MaxAutonomyWaves: request.Advanced ? 8 : 5,
@@ -95,10 +109,15 @@ public sealed class UnifiedAiService : IAIService
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        var hasAllTables = request.AllTables is { Count: > 0 };
+        var canvasTables = hasAllTables
+            ? request.AllTables!
+            : (request.SelectedTables ?? new List<SchemaTable>());
+
         var existing = new DatabaseSchema
         {
             Name = "canvas_schema",
-            Tables = request.SelectedTables ?? new List<SchemaTable>(),
+            Tables = canvasTables,
             Relations = request.ExistingRelations ?? new List<SchemaRelation>(),
             Enums = request.Enums ?? new List<SchemaEnum>(),
             Triggers = request.Triggers ?? new List<SchemaTrigger>(),
@@ -109,16 +128,21 @@ public sealed class UnifiedAiService : IAIService
             request.AIProvider,
             request.Triggers?.FirstOrDefault()?.TargetEngine ?? request.StoredProcedures?.FirstOrDefault()?.TargetEngine);
 
+        var engine = request.DbType ?? parsedEngine;
         var providerHint = !string.IsNullOrWhiteSpace(_forcedProviderHint)
             ? _forcedProviderHint
             : parsedProvider;
 
+        IReadOnlyList<string>? selectedNames = request.SelectedTables is { Count: > 0 }
+            ? request.SelectedTables.ConvertAll(t => t.Name)
+            : null;
+
         var task = new OrchestrationTaskInput(
             Prompt: request.RevisionPrompt,
-            Engine: parsedEngine,
+            Engine: engine,
             SourceKind: SchemaInputSourceKind.ExistingCanvasSchema,
             ExistingSchema: existing,
-            SelectedCanvasTables: existing.Tables.ConvertAll(t => t.Name),
+            SelectedCanvasTables: selectedNames,
             ModelHint: string.IsNullOrWhiteSpace(request.ModelName) ? null : request.ModelName,
             ProviderHint: string.IsNullOrWhiteSpace(providerHint) ? null : providerHint,
             MaxAutonomyWaves: 3,

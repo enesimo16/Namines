@@ -34,6 +34,20 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
         @"^(?<indent>\s*)(?<col>[a-zA-Z0-9_""`]+)\s*:\s+(?<rest>.+)$",
         RegexOptions.Compiled);
 
+    private static readonly Regex DropTableDirectiveRegex = new(
+        @"^\s*drop\s+table\s+(?:if\s+exists\s+)?(?:[a-zA-Z0-9_""`\[\]]+\.)?(?<table>[a-zA-Z0-9_""`\[\]]+)\s*;?\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex DropFkDirectiveRegex = new(
+        @"^\s*drop\s+(?:fk|foreign\s+key|relation)\s+(?<srcTable>[a-zA-Z0-9_""`\[\]]+)\.(?<srcCol>[a-zA-Z0-9_""`\[\]]+)(?:\s*->\s*(?<dstTable>[a-zA-Z0-9_""`\[\]]+)\.(?<dstCol>[a-zA-Z0-9_""`\[\]]+))?\s*;?\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    internal sealed record DroppedRelationDirective(
+        string SourceTable,
+        string SourceColumn,
+        string? TargetTable,
+        string? TargetColumn);
+
     public SchemaTopologicalSkeleton BuildSkeleton(
         DatabaseSchema schema,
         DatabaseType engine = DatabaseType.PostgreSQL)
@@ -322,30 +336,43 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
 
         var cleaned = LlmPayloadParser.StripCodeFences(rawNslOrJsonFragment).Trim();
 
+        // Silme yönergelerini (drop table / drop fk) NSL normalleştirmesinden ÖNCE ayır;
+        // aksi halde yalnızca table/enum başlatıcılarını tutan süzgeç bu satırları eler.
+        var (remainingAfterDrops, droppedTables, droppedRelations) = ExtractDeletionDirectives(cleaned);
+        var workingCurrent = ApplyDeletions(current, droppedTables, droppedRelations, notes);
+
+        if (string.IsNullOrWhiteSpace(remainingAfterDrops))
+            return (workingCurrent, notes);
+
         // JSON fallback: model NSL yerine JSON döndüyse yine veri kaybı olmadan birleştirilir.
-        if (cleaned.StartsWith('{') ||
-            (!TableDeclRegex.IsMatch(cleaned) && !EnumDeclRegex.IsMatch(cleaned) && cleaned.Contains('{')))
+        if (remainingAfterDrops.StartsWith('{') ||
+            (!TableDeclRegex.IsMatch(remainingAfterDrops) && !EnumDeclRegex.IsMatch(remainingAfterDrops) && remainingAfterDrops.Contains('{')))
         {
             return MergeJsonFragment(
-                current,
-                LlmPayloadParser.ExtractJsonObject(cleaned),
+                workingCurrent,
+                LlmPayloadParser.ExtractJsonObject(remainingAfterDrops),
                 preserveExistingUuids,
                 notes);
         }
 
-        cleaned = NormalizeNslFragment(cleaned);
+        cleaned = NormalizeNslFragment(remainingAfterDrops);
         var declaredEnums = ExtractDeclaredNames(EnumDeclRegex, cleaned);
         var declaredTables = ExtractDeclaredNames(TableDeclRegex, cleaned);
+
+        // Saf silme yaması (kalan metinde hiçbir enum/table tanımı yoksa) NslParser'a
+        // gitmeden budanmış şemayı döndürür.
+        if (declaredTables.Count == 0 && declaredEnums.Count == 0 && !cleaned.Contains('{'))
+            return (workingCurrent, notes);
 
         // NslParser yalnızca tek metin içindeki tablo ve enum'ları çözdüğü için
         // önceki dalgalardan gelen ve henüz yeniden yazılmamış tabloların hafif NSL
         // tanımlarını NslWriter ile üreterek başa ekliyoruz.
         var stubSchema = new DatabaseSchema
         {
-            SchemaId = current.SchemaId,
-            Name = current.Name,
-            Enums = current.Enums.Where(e => !declaredEnums.Contains(e.Name)).ToList(),
-            Tables = current.Tables.Where(t => !declaredTables.Contains(t.Name)).ToList(),
+            SchemaId = workingCurrent.SchemaId,
+            Name = workingCurrent.Name,
+            Enums = workingCurrent.Enums.Where(e => !declaredEnums.Contains(e.Name)).ToList(),
+            Tables = workingCurrent.Tables.Where(t => !declaredTables.Contains(t.Name)).ToList(),
         };
 
         var stubNsl = NslWriter.Write(stubSchema, engine);
@@ -374,7 +401,7 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
             {
                 notes.Add($"Tam parça NSL ayrıştırması başarısız ({ex2.Message}); geçerli tablo blokları kurtarılıyor.");
                 if (!TrySalvageTableBlocks(stubNsl, safeFragment, notes, out var salvaged, out var salvagedFragment))
-                    return (current, notes);
+                    return (workingCurrent, notes);
 
                 parsed = salvaged!;
                 declaredEnums = ExtractDeclaredNames(EnumDeclRegex, salvagedFragment);
@@ -382,7 +409,7 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
             }
         }
 
-        return CombineSchemas(current, parsed, declaredTables, declaredEnums, preserveExistingUuids, notes);
+        return CombineSchemas(workingCurrent, parsed, declaredTables, declaredEnums, preserveExistingUuids, notes);
     }
 
     private static (DatabaseSchema Merged, IReadOnlyList<string> Notes) MergeJsonFragment(
@@ -604,6 +631,177 @@ public sealed class SchemaContextEngine : ISchemaContextEngine
 
         return (merged, notes);
     }
+
+    internal static (string RemainingNsl, HashSet<string> DroppedTables, List<DroppedRelationDirective> DroppedRelations)
+        ExtractDeletionDirectives(string cleanedNsl)
+    {
+        var droppedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var droppedRelations = new List<DroppedRelationDirective>();
+
+        if (string.IsNullOrWhiteSpace(cleanedNsl))
+            return (string.Empty, droppedTables, droppedRelations);
+
+        var keptLines = new List<string>();
+        foreach (var rawLine in cleanedNsl.Split('\n'))
+        {
+            var line = rawLine.TrimEnd('\r');
+            var dropTableMatch = DropTableDirectiveRegex.Match(line);
+            if (dropTableMatch.Success)
+            {
+                var tableName = CleanIdentifier(dropTableMatch.Groups["table"].Value);
+                if (!string.IsNullOrWhiteSpace(tableName))
+                    droppedTables.Add(tableName);
+                continue;
+            }
+
+            var dropFkMatch = DropFkDirectiveRegex.Match(line);
+            if (dropFkMatch.Success)
+            {
+                var srcTable = CleanIdentifier(dropFkMatch.Groups["srcTable"].Value);
+                var srcCol = CleanIdentifier(dropFkMatch.Groups["srcCol"].Value);
+                var dstTable = dropFkMatch.Groups["dstTable"].Success
+                    ? CleanIdentifier(dropFkMatch.Groups["dstTable"].Value)
+                    : null;
+                var dstCol = dropFkMatch.Groups["dstCol"].Success
+                    ? CleanIdentifier(dropFkMatch.Groups["dstCol"].Value)
+                    : null;
+
+                if (!string.IsNullOrWhiteSpace(srcTable) && !string.IsNullOrWhiteSpace(srcCol))
+                {
+                    droppedRelations.Add(new DroppedRelationDirective(
+                        srcTable,
+                        srcCol,
+                        string.IsNullOrWhiteSpace(dstTable) ? null : dstTable,
+                        string.IsNullOrWhiteSpace(dstCol) ? null : dstCol));
+                }
+                continue;
+            }
+
+            keptLines.Add(line);
+        }
+
+        var remaining = string.Join(Environment.NewLine, keptLines).Trim();
+        return (remaining, droppedTables, droppedRelations);
+    }
+
+    private static DatabaseSchema ApplyDeletions(
+        DatabaseSchema current,
+        HashSet<string> droppedTables,
+        List<DroppedRelationDirective> droppedRelations,
+        List<string> notes)
+    {
+        if (droppedTables.Count == 0 && droppedRelations.Count == 0)
+            return current;
+
+        var droppedTableIds = current.Tables
+            .Where(t => droppedTables.Contains(t.Name))
+            .Select(t => t.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var tableById = ToSafeDictionary(current.Tables, t => t.Id);
+
+        foreach (var droppedName in current.Tables.Where(t => droppedTables.Contains(t.Name)).Select(t => t.Name))
+            notes.Add($"Tablo silme yönergesi uygulandı: '{droppedName}'.");
+
+        var survivingTables = current.Tables
+            .Where(t => !droppedTables.Contains(t.Name))
+            .Select(t => new SchemaTable
+            {
+                Id = t.Id,
+                Name = t.Name,
+                StableUuid = t.StableUuid,
+                Columns = t.Columns.Select(c => new SchemaColumn
+                {
+                    Id = c.Id,
+                    Name = c.Name,
+                    StableUuid = c.StableUuid,
+                    Type = c.Type,
+                    Length = c.Length,
+                    Scale = c.Scale,
+                    IsPK = c.IsPK,
+                    IsFK = c.IsFK,
+                    IsNullable = c.IsNullable,
+                    DefaultValue = c.DefaultValue,
+                    Identity = c.Identity,
+                    EnumRef = c.EnumRef,
+                    Generated = c.Generated,
+                    Collation = c.Collation,
+                    IsArray = c.IsArray,
+                }).ToList(),
+                Indexes = t.Indexes.ToList(),
+                Uniques = t.Uniques.ToList(),
+                Checks = t.Checks.ToList(),
+                EnableRls = t.EnableRls,
+                RlsPolicies = t.RlsPolicies.ToList(),
+            })
+            .ToList();
+
+        var survivingTableById = ToSafeDictionary(survivingTables, t => t.Id);
+        var clearedFkColumns = new HashSet<(string TableId, string ColumnId)>();
+        var survivingRelations = new List<SchemaRelation>(current.Relations.Count);
+
+        foreach (var rel in current.Relations)
+        {
+            if (droppedTableIds.Contains(rel.SourceTableId) || droppedTableIds.Contains(rel.TargetTableId))
+                continue;
+
+            var srcTable = tableById.TryGetValue(rel.SourceTableId, out var st) ? st : null;
+            var dstTable = tableById.TryGetValue(rel.TargetTableId, out var dt) ? dt : null;
+            var srcCol = srcTable?.Columns.FirstOrDefault(c => string.Equals(c.Id, rel.SourceColumnId, StringComparison.OrdinalIgnoreCase));
+            var dstCol = dstTable?.Columns.FirstOrDefault(c => string.Equals(c.Id, rel.TargetColumnId, StringComparison.OrdinalIgnoreCase));
+
+            var matchesExplicitDrop = srcTable is not null && srcCol is not null && droppedRelations.Any(d =>
+                string.Equals(d.SourceTable, srcTable.Name, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(d.SourceColumn, srcCol.Name, StringComparison.OrdinalIgnoreCase) &&
+                (d.TargetTable is null || (dstTable is not null && string.Equals(d.TargetTable, dstTable.Name, StringComparison.OrdinalIgnoreCase))) &&
+                (d.TargetColumn is null || (dstCol is not null && string.Equals(d.TargetColumn, dstCol.Name, StringComparison.OrdinalIgnoreCase))));
+
+            if (matchesExplicitDrop)
+            {
+                clearedFkColumns.Add((rel.SourceTableId, rel.SourceColumnId));
+                notes.Add($"İlişki silme yönergesi uygulandı: {srcTable!.Name}.{srcCol!.Name}.");
+                continue;
+            }
+
+            survivingRelations.Add(rel);
+        }
+
+        // Aynı kaynak kolondan çıkan başka bir FK ilişkisi kalmadıysa IsFK bayrağını kaldır.
+        foreach (var (tableId, colId) in clearedFkColumns)
+        {
+            var stillReferenced = survivingRelations.Any(r =>
+                string.Equals(r.SourceTableId, tableId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(r.SourceColumnId, colId, StringComparison.OrdinalIgnoreCase));
+            if (stillReferenced) continue;
+
+            if (survivingTableById.TryGetValue(tableId, out var tbl))
+            {
+                var col = tbl.Columns.FirstOrDefault(c => string.Equals(c.Id, colId, StringComparison.OrdinalIgnoreCase));
+                if (col is not null)
+                    col.IsFK = false;
+            }
+        }
+
+        var survivingTriggers = current.Triggers
+            .Where(trg => !droppedTableIds.Contains(trg.TableId))
+            .ToList();
+
+        return new DatabaseSchema
+        {
+            SchemaId = current.SchemaId,
+            Name = current.Name,
+            CloudProvider = current.CloudProvider,
+            IncludeBiModule = current.IncludeBiModule,
+            Tables = survivingTables,
+            Relations = survivingRelations,
+            Enums = current.Enums.ToList(),
+            Triggers = survivingTriggers,
+            StoredProcedures = current.StoredProcedures.ToList(),
+        };
+    }
+
+    private static string CleanIdentifier(string value)
+        => value.Trim().Trim('"', '`', '[', ']');
 
     private static string FormatColumnType(SchemaColumn col)
     {

@@ -81,18 +81,15 @@ export default function RegionalPromptPanel() {
         ? currentSchema.tables.filter(t => selectedTableIds.includes(t.id))
         : currentSchema.tables;
 
-      const existingRelations = selectedTableIds.length > 0
-        ? currentSchema.relations.filter(r =>
-            selectedTableIds.includes(r.sourceTableId) || selectedTableIds.includes(r.targetTableId)
-          )
-        : currentSchema.relations;
-
+      // Seçili tablolar L1 odağını belirlerken, tüm tablolar + tüm ilişkiler L0 bağlam
+      // olarak gönderilir; böylece komşu FK sözleşmeleri ve silinen öğeler eksiksiz işlenir.
       const partialSchema = await schemaService.reviseSchema(
         selectedTables,
-        existingRelations,
+        currentSchema.relations,
         prompt,
         naiModel,
         {
+          allTables: currentSchema.tables,
           triggers: currentSchema.triggers ?? [],
           storedProcedures: currentSchema.storedProcedures ?? [],
           enums: currentSchema.enums ?? [],
@@ -100,7 +97,7 @@ export default function RegionalPromptPanel() {
         }
       );
 
-      applyRevision(partialSchema);
+      applyRevision(partialSchema, { replaceFullSchema: true });
       addPromptToHistory(prompt);
       setPrompt('');
       const trgCount = partialSchema.triggers?.length ?? 0;

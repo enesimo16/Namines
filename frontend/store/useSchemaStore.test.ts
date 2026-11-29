@@ -11,6 +11,11 @@ vi.mock('localforage', () => ({
     setItem: vi.fn().mockResolvedValue(undefined),
     removeItem: vi.fn().mockResolvedValue(undefined),
     config: vi.fn(),
+    createInstance: vi.fn(() => ({
+      getItem: vi.fn().mockResolvedValue(null),
+      setItem: vi.fn().mockResolvedValue(undefined),
+      removeItem: vi.fn().mockResolvedValue(undefined),
+    })),
   },
 }));
 
@@ -530,5 +535,99 @@ describe('useSchemaStore — Triggers, Stored Procedures & Enums', () => {
     useSchemaStore.getState().deleteStoredProcedure('uuid-sp-stable');
     expect(useSchemaStore.getState().schema!.triggers).toHaveLength(0);
     expect(useSchemaStore.getState().schema!.storedProcedures).toHaveLength(0);
+  });
+});
+
+describe('useSchemaStore & api — AI v2.5 Track A/B regresyonları', () => {
+  beforeEach(() => {
+    useSchemaStore.setState({ schema: null, nodes: [], edges: [], _past: [], _future: [] } as never);
+  });
+
+  it('applyRevision replaceFullSchema=true silinen tablo/ilişkiyi kaldırır, kalan nodeların konumunu korur ve geri alınabilir', () => {
+    const initial = {
+      schemaId: 's1',
+      name: 'Commerce',
+      tables: [
+        table('t-users', 'users', [column('c-users-id', 'id', true)]),
+        table('t-orders', 'orders', [column('c-orders-id', 'id', true), { ...column('c-orders-user', 'user_id'), isFK: true }]),
+        table('t-legacy', 'legacy_logs', [column('c-legacy-id', 'id', true)]),
+      ],
+      relations: [
+        {
+          id: 'rel-orders-users',
+          type: 'OneToMany',
+          sourceTableId: 't-orders',
+          sourceColumnId: 'c-orders-user',
+          targetTableId: 't-users',
+          targetColumnId: 'c-users-id',
+        },
+      ],
+    };
+
+    useSchemaStore.getState().loadFromSchema(initial as never, {
+      't-users': { x: 111, y: 222 },
+      't-orders': { x: 333, y: 444 },
+      't-legacy': { x: 555, y: 666 },
+    });
+
+    // Sunucu L0+L1 revizyonunda legacy_logs tablosunu ve rel-orders-users ilişkisini düşürdü
+    useSchemaStore.getState().applyRevision(
+      {
+        schemaId: 's1',
+        name: 'Commerce',
+        tables: [
+          table('t-users', 'users', [column('c-users-id', 'id', true)]),
+          table('t-orders', 'orders', [column('c-orders-id', 'id', true), column('c-orders-user', 'user_id')]),
+        ],
+        relations: [],
+      } as never,
+      { replaceFullSchema: true },
+    );
+
+    const revised = useSchemaStore.getState();
+    expect(revised.schema!.tables.map(t => t.name)).toEqual(['users', 'orders']);
+    expect(revised.schema!.relations).toHaveLength(0);
+    expect(revised.nodes.find(n => n.id === 't-legacy')).toBeUndefined();
+    expect(revised.nodes.find(n => n.id === 't-users')!.position).toEqual({ x: 111, y: 222 });
+    expect(revised.nodes.find(n => n.id === 't-orders')!.position).toEqual({ x: 333, y: 444 });
+
+    // Kullanıcı Ctrl+Z ile AI silmesini geri alabilmeli
+    expect(revised.canUndo()).toBe(true);
+    revised.undo();
+    const restored = useSchemaStore.getState();
+    expect(restored.schema!.tables.map(t => t.name)).toEqual(['users', 'orders', 'legacy_logs']);
+    expect(restored.schema!.relations).toHaveLength(1);
+  });
+
+  it('buildGenerateFormData çoklu kaynak alanlarını yalnızca verildiğinde ekler', async () => {
+    const { schemaService } = await import('../services/api');
+
+    const minimal = schemaService.buildGenerateFormData('Create shop', 'PostgreSQL', 'nai');
+    expect(minimal.get('GithubRepoUrl')).toBeNull();
+    expect(minimal.get('CodeFilesJson')).toBeNull();
+    expect(minimal.get('ObservedJsonResponsesJson')).toBeNull();
+
+    const rich = schemaService.buildGenerateFormData(
+      '',
+      'PostgreSQL',
+      'nai-pro',
+      null,
+      undefined,
+      undefined,
+      true,
+      {
+        githubRepoUrl: 'https://github.com/acme/shop',
+        githubBranch: 'main',
+        codeFiles: { 'models/order.ts': 'export interface Order { id: string; }' },
+        observedJsonResponses: [{ endpoint: '/api/orders', bodyJson: '{"id":"1","total":42}' }],
+      },
+    );
+
+    expect(rich.get('Advanced')).toBe('true');
+    expect(rich.get('GithubRepoUrl')).toBe('https://github.com/acme/shop');
+    expect(rich.get('GithubBranch')).toBe('main');
+    expect(rich.get('CodeFilesJson')).toContain('models/order.ts');
+    const observed = JSON.parse(String(rich.get('ObservedJsonResponsesJson')));
+    expect(observed).toEqual([{ endpoint: '/api/orders', body: '{"id":"1","total":42}' }]);
   });
 });

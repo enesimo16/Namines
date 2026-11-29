@@ -212,6 +212,28 @@ internal sealed class BillingAccountService : IBillingAccounts, IBillingMaintena
         return rows.GroupBy(r => r.Date).OrderBy(g => g.Key).Select(g => new TokenDayRow(g.Key, g.Count())).ToList();
     }
 
+    public async Task<AiUsageBreakdown> GetAiUsageBreakdownAsync(DateTime fromUtc, DateTime toUtc, CancellationToken ct = default)
+    {
+        var contexts = await _data.UsageEvents.AsNoTracking()
+            .Where(e => e.Resource == Namines.Core.Models.Auth.UsageResource.AiCall && e.OccurredAt >= fromUtc && e.OccurredAt <= toUtc)
+            .Select(e => e.Context)
+            .ToListAsync(ct);
+
+        var distribution = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var advancedCalls = 0;
+
+        foreach (var raw in contexts)
+        {
+            var (_, model, advanced) = AiUsageContextCodec.Parse(raw);
+            if (advanced)
+                advancedCalls++;
+            if (!string.IsNullOrWhiteSpace(model))
+                distribution[model] = distribution.GetValueOrDefault(model, 0) + 1;
+        }
+
+        return new AiUsageBreakdown(distribution, contexts.Count, advancedCalls);
+    }
+
     public async Task<IReadOnlyList<QuotaRow>> ListTopQuotaUsersAsync(int take, CancellationToken ct = default) =>
         await _data.UserAIQuotas.AsNoTracking()
             .OrderByDescending(q => q.DailyUsageCount)

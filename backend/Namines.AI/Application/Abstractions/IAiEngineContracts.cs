@@ -178,6 +178,12 @@ public sealed class OrchestrationWorkspace
     public List<string> Timeline { get; } = new();
     public List<string> SourceInsights { get; } = new();
 
+    /// <summary>
+    /// Canvas evrimi sırasında açıkça silinmiş FK sütunları ("table.column"):
+    /// 0-token RelationWeaver ajanının bunları hemen yeniden örmesini önler.
+    /// </summary>
+    public HashSet<string> ExplicitlyDroppedForeignKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     public IReadOnlyList<TableSignatureContract> LockedContracts
     {
         get
@@ -254,6 +260,10 @@ public sealed class OrchestrationWorkspace
         if (string.IsNullOrWhiteSpace(rawPatch)) return;
         lock (_sync)
         {
+            var (_, _, droppedRelations) = SchemaContextEngine.ExtractDeletionDirectives(rawPatch);
+            foreach (var d in droppedRelations)
+                ExplicitlyDroppedForeignKeys.Add($"{d.SourceTable}.{d.SourceColumn}");
+
             var (merged, notes) = contextEngine.MergeNslIntoSchema(
                 CurrentSchema, rawPatch, TaskInput.Engine, preserveExistingUuids: true);
             CurrentSchema = merged;

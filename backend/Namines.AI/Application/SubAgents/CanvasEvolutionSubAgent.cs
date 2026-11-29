@@ -62,16 +62,19 @@ public sealed class CanvasEvolutionSubAgent
         }
 
         sb.AppendLine();
-        sb.AppendLine("Emit ONLY the added or updated tables/enums in valid NSL 1.0 syntax. Preserve @uuid annotations on edited tables.");
+        sb.AppendLine("Emit ONLY the added, updated, or explicitly deleted tables/enums/FKs in valid NSL 1.0 syntax. Preserve @uuid annotations on edited tables.");
+        sb.AppendLine("To DELETE a table only when explicitly requested: `drop table <table_name>`");
+        sb.AppendLine("To DELETE a relationship only when explicitly requested: `drop fk <source_table>.<source_column> -> <target_table>.<target_column>`");
 
         var systemPrompt =
             "You are Namines Canvas Schema Evolution Architect.\n" +
-            "Output ONLY valid NSL 1.0 syntax containing the NEW or MODIFIED tables/enums required by the revision request.\n" +
+            "Output ONLY valid NSL 1.0 syntax containing the NEW or MODIFIED tables/enums (and optional `drop table` / `drop fk` directives) required by the revision request.\n" +
             "Rules:\n" +
             "1. Keep existing @uuid(\"...\") lines intact on tables you revise so frontend canvas layout identity never breaks.\n" +
             "2. Match FK column types to referenced locked neighbor PK types.\n" +
             "3. Never emit tables that did not need changes — untouched tables remain preserved automatically.\n" +
-            "4. Output strict NSL text only.";
+            "4. ONLY when the user explicitly asks to delete/remove a table or relationship, emit `drop table <name>` or `drop fk <src_table>.<src_col> -> <dst_table>.<dst_col>` on its own line.\n" +
+            "5. Output strict NSL text (plus optional drop directives) only.";
 
         var response = await _llm.CompleteAsync(
             new LlmRequest(

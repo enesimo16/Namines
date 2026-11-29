@@ -263,17 +263,28 @@ public class SchemaController : ControllerBase
     public async Task<IActionResult> GenerateSchema([FromForm] GenerateRequest request)
     {
         var hasImage = request.Image is { Length: > 0 };
-        if (string.IsNullOrWhiteSpace(request.Prompt) && !hasImage)
+        var githubRepoUrl = string.IsNullOrWhiteSpace(request.GithubRepoUrl) ? null : request.GithubRepoUrl.Trim();
+        var githubBranch = string.IsNullOrWhiteSpace(request.GithubBranch) ? null : request.GithubBranch.Trim();
+        var codeFiles = GenerateRequestSourceParser.ParseCodeFiles(request.CodeFilesJson);
+        var observedResponses = GenerateRequestSourceParser.ParseObservedResponses(request.ObservedJsonResponsesJson);
+        var hasApiSpec = !string.IsNullOrWhiteSpace(request.ApiSpecUrl);
+        var hasGithub = githubRepoUrl is not null;
+        var hasCodeFiles = codeFiles is { Count: > 0 };
+        var hasObservedJson = observedResponses is { Count: > 0 };
+        var hasAnySource = hasImage || hasGithub || hasCodeFiles || hasObservedJson || hasApiSpec;
+
+        if (string.IsNullOrWhiteSpace(request.Prompt) && !hasAnySource)
         {
             return BadRequest("Prompt cannot be empty.");
         }
 
-        if (string.IsNullOrWhiteSpace(request.Prompt) && hasImage)
+        if (string.IsNullOrWhiteSpace(request.Prompt) && hasAnySource)
         {
-            request.Prompt = "Extract a normalized relational database schema from this diagram.";
+            request.Prompt = hasImage
+                ? "Extract a normalized relational database schema from this diagram."
+                : GenerateRequestSourceParser.DefaultMultiSourcePrompt;
         }
 
-        var hasApiSpec = !string.IsNullOrWhiteSpace(request.ApiSpecUrl);
         if (hasApiSpec)
         {
             var extraction = await ApiSpecExtractor.ExtractAsync(request.ApiSpecUrl!, HttpContext.RequestAborted);
@@ -364,6 +375,9 @@ public class SchemaController : ControllerBase
         var wantsStream = Request.Headers.Accept.Any(a =>
             a is not null && a.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase));
 
+        if (request.Advanced)
+            HttpContext.Items["AiAdvancedMode"] = true;
+
         var effectiveModel = _quota is not null && !string.IsNullOrEmpty(userId)
             ? NaiCatalog.ClampToPlan(NaiCatalog.Resolve(request.ModelName), await _quota.TierAsync(userId))
             : NaiCatalog.Resolve(request.ModelName);
@@ -378,17 +392,24 @@ public class SchemaController : ControllerBase
                 return StatusCode(429, new { message = QuotaMessage(decision) });
         }
 
+        var sourceKind = GenerateRequestSourceParser.DetermineSourceKind(
+            hasImage: hasImage,
+            githubRepoUrl: githubRepoUrl,
+            codeFiles: codeFiles,
+            observedResponses: observedResponses,
+            apiSpecUrl: request.ApiSpecUrl);
+
         // Not: ApiSpecUrl yukarıda zaten çıkarıldığı için burada null geçirilir (çift ağ çağrısı önlenir).
         var taskInput = new OrchestrationTaskInput(
             Prompt: enrichedPrompt,
             Engine: request.DbType,
-            SourceKind: hasImage
-                ? SchemaInputSourceKind.WhiteboardImage
-                : hasApiSpec
-                    ? SchemaInputSourceKind.OpenApiOrGraphQl
-                    : SchemaInputSourceKind.PromptOnly,
+            SourceKind: sourceKind,
             ClarifyingAnswers: parsedAnswers,
+            CodeFiles: codeFiles,
+            ObservedJsonResponses: observedResponses,
             ApiSpecUrl: null,
+            GithubRepoUrl: githubRepoUrl,
+            GithubBranch: githubBranch,
             ModelHint: effectiveModel.ToString(),
             ProviderHint: request.AIProvider,
             MaxAutonomyWaves: Math.Max(1, budgetRounds),
@@ -647,7 +668,8 @@ public class SchemaController : ControllerBase
             return BadRequest("Prompt cannot be empty.");
         }
 
-        if (request.SelectedTables == null || request.SelectedTables.Count == 0)
+        if ((request.SelectedTables == null || request.SelectedTables.Count == 0) &&
+            (request.AllTables == null || request.AllTables.Count == 0))
         {
             return BadRequest("Selected tables cannot be empty for revision.");
         }
@@ -697,7 +719,9 @@ public class SchemaController : ControllerBase
         var schema = new DatabaseSchema
         {
             Name = "canvas_schema",
-            Tables = request.SelectedTables ?? new List<SchemaTable>(),
+            Tables = request.AllTables is { Count: > 0 }
+                ? request.AllTables
+                : (request.SelectedTables ?? new List<SchemaTable>()),
             Relations = request.ExistingRelations ?? new List<SchemaRelation>(),
             Enums = request.Enums ?? new List<SchemaEnum>(),
             Triggers = request.Triggers ?? new List<SchemaTrigger>(),
@@ -706,7 +730,7 @@ public class SchemaController : ControllerBase
 
         var swarm = new AgentSwarmRuntime();
         var workspace = new OrchestrationWorkspace(
-            new OrchestrationTaskInput(request.RevisionPrompt, Namines.Core.Enums.DatabaseType.PostgreSQL),
+            new OrchestrationTaskInput(request.RevisionPrompt, request.DbType ?? Namines.Core.Enums.DatabaseType.PostgreSQL),
             swarm,
             schema);
 
