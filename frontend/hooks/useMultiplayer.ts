@@ -4,6 +4,7 @@ import { useSchemaStore } from '../store/useSchemaStore';
 import { useMultiplayerStore } from '../store/useMultiplayerStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useProjectHistoryStore } from '../store/useProjectHistoryStore';
+import { useProjectPermission } from './useProjectPermission';
 import { DatabaseSchema } from '../types/schema';
 import { useToastStore } from '../store/useToastStore';
 import { CANVAS_HUB_URL } from '../lib/apiConfig';
@@ -15,18 +16,24 @@ export function useMultiplayer() {
   // Dar selector'lar. Selector'suz `useMultiplayerStore()` `cursors`a da abone olur;
   // her uzak imleç paketi (saniyede onlarca) bu hook'u çağıran canvas sayfasının
   // TAMAMINI yeniden render ederdi. Aynısı `useSchemaStore()` için de geçerli.
+  const { canEdit } = useProjectPermission();
   const schema = useSchemaStore(s => s.schema);
+  const selectedTableForEdit = useSchemaStore(s => s.selectedTableForEdit);
   const loadFromSchema = useSchemaStore(s => s.loadFromSchema);
 
   const roomId = useMultiplayerStore(s => s.roomId);
+  const userName = useMultiplayerStore(s => s.userName);
   const isConnected = useMultiplayerStore(s => s.isConnected);
   const isOffline = useMultiplayerStore(s => s.isOffline);
   const setRoomInfo = useMultiplayerStore(s => s.setRoomInfo);
+  const setSelfConnectionId = useMultiplayerStore(s => s.setSelfConnectionId);
   const setIsConnected = useMultiplayerStore(s => s.setIsConnected);
   const setIsOffline = useMultiplayerStore(s => s.setIsOffline);
   const updateCursor = useMultiplayerStore(s => s.updateCursor);
   const removeCursor = useMultiplayerStore(s => s.removeCursor);
   const clearCursors = useMultiplayerStore(s => s.clearCursors);
+  const setTableLocks = useMultiplayerStore(s => s.setTableLocks);
+  const clearTableLocks = useMultiplayerStore(s => s.clearTableLocks);
 
   const showToast = useToastStore(state => state.showToast);
 
@@ -184,6 +191,10 @@ export function useMultiplayer() {
       removeCursor(connectionId);
     });
 
+    connection.on('ReceiveTableLocks', (locks: { tableId: string; connectionId: string; userName: string; acquiredAtUtc?: string }[]) => {
+      setTableLocks(Array.isArray(locks) ? locks : []);
+    });
+
     connection.on('ReceiveSchema', (remoteSchema: DatabaseSchema) => {
       const localSchema = useSchemaStore.getState().schema;
       const base = lastAgreedSchemaRef.current;
@@ -221,6 +232,7 @@ export function useMultiplayer() {
 
     connection.onreconnected(() => {
       if (connectionRef.current === connection) {
+        setSelfConnectionId(connection.connectionId ?? null);
         setIsOffline(false);
         // Reconnect'te yeni ConnectionId atanır → gruba yeniden katılmazsak peer,
         // artık ReceiveSchema/ReceiveCursor almaz (tek yönlü desync). Yeniden JoinRoom.
@@ -242,6 +254,7 @@ export function useMultiplayer() {
       try {
         await connection.start();
         if (connectionRef.current === connection) {
+          setSelfConnectionId(connection.connectionId ?? null);
           setIsConnected(true);
           setIsOffline(false);
           showToast('Real-time Collaborative Room Connection Established!', 'success');
@@ -314,6 +327,7 @@ export function useMultiplayer() {
     return () => {
       cancelled = true;
       clearCursors();
+      clearTableLocks();
       window.removeEventListener('mousemove', handleWindowMouseMove);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
@@ -342,15 +356,16 @@ export function useMultiplayer() {
       }
 
       if (connectionRef.current === null) {
+        setSelfConnectionId(null);
         setIsConnected(false);
         setIsOffline(false);
       }
     };
-  }, [loadFromSchema, setRoomInfo, setIsConnected, setIsOffline, updateCursor, clearCursors, roomIdFromUrl]);
+  }, [loadFromSchema, setRoomInfo, setSelfConnectionId, setIsConnected, setIsOffline, updateCursor, clearCursors, setTableLocks, clearTableLocks, roomIdFromUrl]);
 
-  // 5. Sync Local Schema Changes
+  // 5. Sync Local Schema Changes (salt-okunur / Viewer modunda yayınlanmaz)
   useEffect(() => {
-    if (!isConnected || isOffline || !connectionRef.current || !roomId || !schema) return;
+    if (!canEdit || !isConnected || isOffline || !connectionRef.current || !roomId || !schema) return;
 
     // Az önce peer'dan alıp uyguladığımız şemayı geri yayınlama (sonsuz echo).
     // İçerik farklıysa bu gerçek bir yerel düzenlemedir ve MUTLAKA yayınlanmalı.
@@ -366,5 +381,36 @@ export function useMultiplayer() {
       connectionRef.current.invoke('UpdateSchema', roomId, schema)
         .catch(() => {});
     }
-  }, [schema, isConnected, isOffline, roomId]);
+  }, [canEdit, schema, isConnected, isOffline, roomId]);
+
+  // 6. Tablo bazlı yumuşak kilit: düzenleme çekmecesi açılınca kilidi al, kapanınca bırak.
+  useEffect(() => {
+    if (!canEdit || !isConnected || isOffline || !connectionRef.current || !roomId || !selectedTableForEdit) {
+      return;
+    }
+
+    const conn = connectionRef.current;
+    if (conn.state !== signalR.HubConnectionState.Connected) return;
+
+    const lockedTableId = selectedTableForEdit;
+    conn.invoke<boolean>('AcquireTableLock', roomId, lockedTableId, userName || 'Designer')
+      .then((granted) => {
+        if (granted === false) {
+          const holder = useMultiplayerStore.getState().tableLocks[lockedTableId]?.userName;
+          showToast(
+            holder
+              ? `${holder} is currently editing this table. Changes are temporarily read-only.`
+              : 'This table is currently locked by another collaborator.',
+            'warning',
+          );
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      if (conn.state === signalR.HubConnectionState.Connected) {
+        conn.invoke('ReleaseTableLock', roomId, lockedTableId).catch(() => {});
+      }
+    };
+  }, [canEdit, isConnected, isOffline, roomId, selectedTableForEdit, userName, showToast]);
 }

@@ -4,6 +4,7 @@ import { useReactFlow } from '@xyflow/react';
 import { useSchemaStore } from '../../../store/useSchemaStore';
 import { useToastStore } from '../../../store/useToastStore';
 import { useAIGateway } from '../../../hooks/useAIGateway';
+import { useProjectPermission } from '../../../hooks/useProjectPermission';
 import { schemaService } from '../../../services/api';
 import { Loader2, ArrowUp, History, Sparkles, Table } from 'lucide-react';
 import { flowToSchema } from '../../../lib/flowToSchema';
@@ -20,6 +21,7 @@ export default function RegionalPromptPanel() {
   const { schema, applyRevision, naiModel, dbType, loadFromSchema, promptHistory, addPromptToHistory, recordGenerationSource } = useSchemaStore();
   const showToast = useToastStore(state => state.showToast);
   const { checkAccess } = useAIGateway();
+  const { canEdit, role } = useProjectPermission();
   const [prompt, setPrompt] = useState('');
   const [isRevising, setIsRevising] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
@@ -155,11 +157,14 @@ export default function RegionalPromptPanel() {
     }
   };
 
+  const isRevisionReadOnly = !isInitialGeneration && !canEdit;
   const placeholder = isInitialGeneration
     ? 'Describe the database schema you want to generate…'
-    : selectedNodes.length > 0
-      ? 'Ask AI to modify the selected tables or add triggers…'
-      : 'Ask AI to evolve schema, add triggers or stored procedures…';
+    : isRevisionReadOnly
+      ? `Read-only access (${role} role) — editing disabled`
+      : selectedNodes.length > 0
+        ? 'Ask AI to modify the selected tables or add triggers…'
+        : 'Ask AI to evolve schema, add triggers or stored procedures…';
 
 
   return (
@@ -240,8 +245,8 @@ export default function RegionalPromptPanel() {
           onFocus={() => setIsFocused(true)}
           onBlur={() => setIsFocused(false)}
           placeholder={placeholder}
-          disabled={isRevising}
-          className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-content-primary placeholder:text-content-muted focus:outline-none py-1"
+          disabled={isRevising || isRevisionReadOnly}
+          className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-content-primary placeholder:text-content-muted focus:outline-none py-1 disabled:cursor-not-allowed disabled:opacity-60"
         />
 
         {/* Prompt geçmişi butonu */}
@@ -281,7 +286,7 @@ export default function RegionalPromptPanel() {
         {/* Gönder butonu */}
         <button
           type="submit"
-          disabled={isRevising || !prompt.trim()}
+          disabled={isRevising || isRevisionReadOnly || !prompt.trim()}
           aria-label={isInitialGeneration ? 'Generate schema' : 'Revise with AI'}
           title={isInitialGeneration ? 'Generate schema' : 'Revise with AI'}
           className="shrink-0 w-8 h-8 rounded-full flex items-center justify-center bg-content-primary hover:opacity-90 disabled:opacity-30 disabled:cursor-not-allowed text-surface-900 font-bold transition-all cursor-pointer shadow-xs"

@@ -1,7 +1,7 @@
 import React from 'react';
 import type { ColumnDiffDetails } from '../../../utils/schemaDiff';
 import { Handle, Position, NodeProps, Node } from '@xyflow/react';
-import { Key, Link, Pencil, Plus, Minus, RefreshCw, Zap } from 'lucide-react';
+import { Key, Link, Lock, Pencil, Plus, Minus, RefreshCw, Zap } from 'lucide-react';
 import { SchemaTable } from '../../../types/schema';
 
 /**
@@ -14,6 +14,8 @@ import { useLinterStore } from '../../../store/useLinterStore';
 import { useSchemaStore } from '../../../store/useSchemaStore';
 import { useAutomationStore } from '../../../store/useAutomationStore';
 import { useDbaStore } from '../../../store/useDbaStore';
+import { useMultiplayerStore } from '../../../store/useMultiplayerStore';
+import { useProjectPermission } from '../../../hooks/useProjectPermission';
 import { TableDiff } from '../../../utils/schemaDiff';
 
 export type TableNodeType = Node<{
@@ -34,6 +36,10 @@ function TableNode({ data, selected }: NodeProps<TableNodeType>) {
   const deleteTable = useSchemaStore(s => s.deleteTable);
   const duplicateTable = useSchemaStore(s => s.duplicateTable);
   const onNodesChange = useSchemaStore(s => s.onNodesChange);
+  const { canEdit } = useProjectPermission();
+  const tableLock = useMultiplayerStore(s => s.tableLocks[table.id]);
+  const selfConnectionId = useMultiplayerStore(s => s.selfConnectionId);
+  const lockedByOther = !!tableLock && (!selfConnectionId || tableLock.connectionId !== selfConnectionId);
 
   const issues = useDbaStore(state => state.issues);
   const setIsPanelOpen = useDbaStore(state => state.setIsPanelOpen);
@@ -77,7 +83,7 @@ function TableNode({ data, selected }: NodeProps<TableNodeType>) {
       openPopover();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
-      if (isEditMode && !diff) {
+      if (canEdit && isEditMode && !diff && !lockedByOther) {
         // Tabloya bağlı Namines Flow kuralları da temizlenir — aksi hâlde
         // artık var olmayan bir tabloya bağlı "hayalet" kural kalırdı.
         useAutomationStore.getState().deleteRulesForTable(table.id);
@@ -321,7 +327,16 @@ function TableNode({ data, selected }: NodeProps<TableNodeType>) {
           <span className="text-[10px] font-medium text-content-muted bg-surface-700 border border-line px-1.5 py-0.5 rounded-full">
             {table.columns.length} cols
           </span>
-          {isEditMode && !diff && (
+          {lockedByOther && !diff && (
+            <span
+              className="flex items-center gap-1 text-[10px] font-semibold bg-warning-subtle text-warning-text border border-warning/30 px-1.5 py-0.5 rounded-full max-w-[110px] truncate"
+              title={`Locked by ${tableLock.userName}`}
+            >
+              <Lock className="w-2.5 h-2.5 shrink-0" />
+              <span className="truncate">{tableLock.userName}</span>
+            </span>
+          )}
+          {canEdit && isEditMode && !diff && !lockedByOther && (
             <button
               onClick={handleEditClick}
               className="p-1 hover:bg-surface-600 rounded-[var(--radius-control)] text-content-muted hover:text-content-primary transition-colors cursor-pointer"

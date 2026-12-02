@@ -289,7 +289,10 @@ builder.Services.AddHttpClient(PwnedPasswordValidator.HttpClientName, client =>
     });
 
     // Add services to the container.
-    builder.Services.AddControllers()
+    builder.Services.AddControllers(options =>
+        {
+            options.Filters.Add<Namines.API.Filters.DeskProjectScopeFilter>();
+        })
         .AddJsonOptions(options =>
         {
             options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());

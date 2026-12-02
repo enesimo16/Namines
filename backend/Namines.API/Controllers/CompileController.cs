@@ -148,14 +148,16 @@ public class CompileController : ControllerBase
         {
             foreach (var file in files)
             {
-                var entry = archive.CreateEntry(file.Name);
+                var safePath = ArchivePathSanitizer.SanitizeEntryPath(file.Name);
+                var entry = archive.CreateEntry(safePath);
                 using var entryStream = entry.Open();
                 await entryStream.WriteAsync(file.Content, HttpContext.RequestAborted);
             }
         }
 
         memoryStream.Position = 0;
-        return File(memoryStream.ToArray(), "application/zip", $"{request.Schema.Name ?? "schema"}_shared_hosting.zip");
+        return File(memoryStream.ToArray(), "application/zip",
+            $"{ArchivePathSanitizer.SafeFileSegment(request.Schema.Name, "schema")}_shared_hosting.zip");
     }
 
     [HttpPost("efcore")]
@@ -170,7 +172,8 @@ public class CompileController : ControllerBase
         {
             foreach (var file in files)
             {
-                var entry = archive.CreateEntry(file.Key);
+                var safePath = ArchivePathSanitizer.SanitizeEntryPath(file.Key);
+                var entry = archive.CreateEntry(safePath);
                 using var entryStream = entry.Open();
                 using var streamWriter = new StreamWriter(entryStream, Encoding.UTF8);
                 streamWriter.Write(file.Value);
@@ -178,7 +181,8 @@ public class CompileController : ControllerBase
         }
 
         memoryStream.Position = 0;
-        return File(memoryStream.ToArray(), "application/zip", $"{request.Schema.Name ?? "Models"}_EFCore.zip");
+        return File(memoryStream.ToArray(), "application/zip",
+            $"{ArchivePathSanitizer.SafeFileSegment(request.Schema.Name, "Models")}_EFCore.zip");
     }
 
     /// <summary>
@@ -235,7 +239,8 @@ public class CompileController : ControllerBase
                 // Prisma `prisma/schema.prisma` bekler; kök dizine koymak kullanıcıyı
                 // dosyayı elle taşımaya zorlardı.
                 var path = file.Key == "schema.prisma" ? "prisma/schema.prisma" : file.Key;
-                var entry = archive.CreateEntry(path);
+                var safePath = ArchivePathSanitizer.SanitizeEntryPath(path);
+                var entry = archive.CreateEntry(safePath);
                 using var entryStream = entry.Open();
                 using var streamWriter = new StreamWriter(entryStream, Encoding.UTF8);
                 streamWriter.Write(file.Value);
@@ -243,7 +248,8 @@ public class CompileController : ControllerBase
         }
 
         memoryStream.Position = 0;
-        return File(memoryStream.ToArray(), "application/zip", $"{request.Schema.Name ?? "Schema"}_Prisma.zip");
+        return File(memoryStream.ToArray(), "application/zip",
+            $"{ArchivePathSanitizer.SafeFileSegment(request.Schema.Name, "Schema")}_Prisma.zip");
     }
 
     // ── Eject hedefleri (12-CODEGEN-EJECT.md) ────────────────────────────────
@@ -336,7 +342,8 @@ public class CompileController : ControllerBase
         {
             foreach (var file in result.Files)
             {
-                var entry = archive.CreateEntry(file.Key);
+                var safePath = ArchivePathSanitizer.SanitizeEntryPath(file.Key);
+                var entry = archive.CreateEntry(safePath);
                 using var entryStream = entry.Open();
                 using var streamWriter = new StreamWriter(entryStream, Encoding.UTF8);
                 streamWriter.Write(file.Value);
@@ -357,9 +364,9 @@ public class CompileController : ControllerBase
         }
 
         memoryStream.Position = 0;
-        var safeTarget = target.Replace('.', '-');
+        var safeTarget = ArchivePathSanitizer.SafeFileSegment(target.Replace('.', '-'), "eject");
         return File(memoryStream.ToArray(), "application/zip",
-            $"{request.Schema.Name ?? "Schema"}_{safeTarget}.zip");
+            $"{ArchivePathSanitizer.SafeFileSegment(request.Schema.Name, "Schema")}_{safeTarget}.zip");
     }
 
     // ── NSL (04-NSL-SCHEMA-IR.md) ────────────────────────────────────────────

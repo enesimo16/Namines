@@ -7,7 +7,11 @@ using Namines.Core.Models.Auth;
 namespace Namines.Studio.Application;
 
 /// <summary>Kullanıcının proje listesindeki satır; rol ve kurucu adı kimlik sözleşmesinden birleştirilir.</summary>
-public sealed record WorkspaceProject(StudioProject Project, string? OwnerName, bool IsOwner);
+public sealed record WorkspaceProject(
+    StudioProject Project,
+    string? OwnerName,
+    bool IsOwner,
+    OrgRole Role = OrgRole.Owner);
 
 /// <summary>Proje sahipliği ve görünürlüğü: üyelik sınırı burada uygulanır.</summary>
 public interface IProjectWorkspaceService
@@ -49,11 +53,18 @@ internal sealed class ProjectWorkspaceService : IProjectWorkspaceService
 
         var names = await _identity.GetUserNamesAsync(rows.Select(p => p.UserId).Distinct().ToList(), ct);
 
-        return rows.Select(p => new WorkspaceProject(
-                p,
-                names.GetValueOrDefault(p.UserId),
-                // Org'a taşınmamış satırda sahip Owner sayılır (yetki kuralıyla aynı).
-                p.OrganizationId == null ? p.UserId == userId : roles.TryGetValue(p.OrganizationId, out var role) && role == OrgRole.Owner))
+        return rows.Select(p =>
+            {
+                var effectiveRole = p.OrganizationId == null
+                    ? (p.UserId == userId ? OrgRole.Owner : OrgRole.Viewer)
+                    : (roles.TryGetValue(p.OrganizationId, out var r) ? r : OrgRole.Viewer);
+                return new WorkspaceProject(
+                    p,
+                    names.GetValueOrDefault(p.UserId),
+                    // Org'a taşınmamış satırda sahip Owner sayılır (yetki kuralıyla aynı).
+                    effectiveRole == OrgRole.Owner,
+                    effectiveRole);
+            })
             .ToList();
     }
 }

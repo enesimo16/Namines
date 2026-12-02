@@ -100,14 +100,12 @@ sınıfı (kabuk dizesine ham değer) burada da olabilir.
 
 ---
 
-## 6. 19 eject üreticisi — zip entry adları 🟡
+## 6. 19 eject üreticisi — zip entry adları ✅ (Kapatıldı)
 
-`CompileController` ve `ScaffolderService` arşiv girdilerini üretici çıktısından
-kuruyor; bazıları tablo adından türüyor. Bir tanımlayıcı yol parçasına
-kaçışsız giriyorsa arşiv "zip slip" taşıyan bir girdi içerebilir.
-
-**Sınırlı etki:** Paketi çıkaran kullanıcı kendisi; yine de ortak bir
-`SafeEntryName` yardımcısı doğru olur.
+`ArchivePathSanitizer` (`SanitizeEntryPath` + `SafeFileSegment`) oluşturuldu ve
+`ScaffolderService` ile `CompileController` (`CompileSharedHosting`,
+`CompileEfCore`, `CompilePrismaZip`, `EjectZip`) içine bağlandı. Yol geçişi (`..`)
+ve kaçışsız tablo/şema adları zip girdi yolundan temizlenir (`SecurityAndCollabHardeningTests`).
 
 ---
 

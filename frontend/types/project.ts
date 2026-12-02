@@ -90,5 +90,9 @@ export interface ProjectSnapshot {
    */
   generationPrompt?: string | null;
   generationAnswers?: Record<string, string> | null;
+  /** Kullanıcının bu projedeki etkin rolü (`Owner` / `Admin` / `Editor` / `Viewer` / `Billing`). */
+  role?: string;
+  /** İstemci UI salt-okunur koruması için; gerçek yetki sunucuda uygulanır. */
+  canEdit?: boolean;
 }
 

@@ -85,9 +85,9 @@ public class LaunchController : ControllerBase
                 return Ok(new { status = "NeedsReview" });
 
             case LaunchStatus.Ready:
-                // Desk handoff jetonu BURADA, aynı istekte IDeskModule üzerinden üretiliyor:
-                // kullanıcı zaten Owner olarak doğrulandı, ikinci bir tıklama/istek gerekmiyor.
-                var deskHandoffToken = await _deskModule.Application.CreateHandoffTokenAsync(userId, ct);
+                // Desk handoff jetonu BURADA proje kimliğine bağlanıyor (M-15):
+                // eldeki Desk oturumu yalnızca başlatıldığı proje üzerinde işlem yapabilir.
+                var deskHandoffToken = await _deskModule.Application.CreateHandoffTokenAsync(userId, project.Id, ct);
                 return Ok(new
                 {
                     status = "Ready",

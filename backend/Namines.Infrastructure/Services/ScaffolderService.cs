@@ -32,8 +32,9 @@ public class ScaffolderService : IScaffolderService
                 // 1. Generate Domain Entities
                 foreach (var table in schema.Tables)
                 {
+                    var safeTableSegment = ArchivePathSanitizer.SafeFileSegment(table.Name, "Entity");
                     var entityContent = DotnetBackendScaffold.GenerateEntityCode(table, schema);
-                    AddFileToZip(archive, $"backend/NaminesProject.Domain/Entities/{table.Name}.cs", entityContent);
+                    AddFileToZip(archive, $"backend/NaminesProject.Domain/Entities/{safeTableSegment}.cs", entityContent);
                 }
 
                 // 2. Generate DbContext
@@ -43,8 +44,9 @@ public class ScaffolderService : IScaffolderService
                 // 3. Generate Controllers
                 foreach (var table in schema.Tables)
                 {
+                    var safeTableSegment = ArchivePathSanitizer.SafeFileSegment(table.Name, "Entity");
                     var controllerContent = DotnetBackendScaffold.GenerateControllerCode(table);
-                    AddFileToZip(archive, $"backend/NaminesProject.API/Controllers/{table.Name}Controller.cs", controllerContent);
+                    AddFileToZip(archive, $"backend/NaminesProject.API/Controllers/{safeTableSegment}Controller.cs", controllerContent);
                 }
 
                 // 3.5 Generate BI Analytics Module
@@ -90,7 +92,8 @@ public class ScaffolderService : IScaffolderService
 
     private void AddFileToZip(ZipArchive archive, string path, string content)
     {
-        var entry = archive.CreateEntry(path);
+        var safePath = ArchivePathSanitizer.SanitizeEntryPath(path);
+        var entry = archive.CreateEntry(safePath);
         using (var writer = new StreamWriter(entry.Open(), Encoding.UTF8))
         {
             writer.Write(content);

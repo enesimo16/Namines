@@ -17,8 +17,8 @@
 |---|----|-------------|-----------------|
 | 0 | ~~**Disk aç**~~ | sen | ~~3,8 GB kaldı; container'lar düşüyor, her şeyi yavaşlatıyor~~ ✅ **Bitmiştir** — 2026-09-26'da 287 GB boş |
 | 0 | **Stripe'ta 2 fiyat** | sen | Ödeme kodu bitti; ürünün para kazanmasının önündeki tek engel |
-| 1 | **Canlı birlikte düzenleme** | ben | Team'in vaadini tamamlayan tek büyük parça; altyapı zaten hazır |
-| 2 | **Rol bazlı arayüz** | ben | Viewer bugün düzenleme araçlarını görüyor (sunucu reddediyor ama kullanıcıya yalan söylüyoruz) |
+| 1 | ~~**Canlı birlikte düzenleme**~~ | ben | ✅ **Bitmiştir** — `CanvasHub` 90 sn TTL'li tablo kilitlemesi (`AcquireTableLock`/`ReleaseTableLock`/`SnapshotRoomLocks`), `useMultiplayer` & `TableNode` rozeti |
+| 2 | ~~**Rol bazlı arayüz**~~ | ben | ✅ **Bitmiştir** — `ProjectWorkspaceService`/`AuthController` `OrgRole` projeksiyonu, `useProjectPermission` ve Viewer salt-okunur Canvas UI |
 | 3 | **Bot'un kalanı** | ben (GitHub App gelince) | PR'da önizleme DB + `/namines` komutları |
 | 4 | **Faturalamanın kenar durumları** | ben (Stripe gelince) | Başarısız ödeme, fatura geçmişi, plan değişimi |
 | 5 | **Şemanın kalan detayları** | ben | View, RLS, `@ui`/`@tag`, şema adı |
@@ -48,15 +48,10 @@ yalanlar.
 2. **İmleç ve seçim paylaşımı** — kim nereye bakıyor
 3. **Çakışma çözümü** — asıl zor kısım (aşağıda)
 
-> ✅ **2. madde bitmiştir.** `CanvasHub.MoveCursor` imleci odadaki diğerlerine
-> yayınlıyor; istemci tarafı `frontend/hooks/useMultiplayer.ts`,
-> `frontend/store/useMultiplayerStore.ts` ve
-> `frontend/components/canvas/MultiplayerCursors.tsx`.
->
-> **1. ve 3. madde hâlâ açık** (2026-09-23'te koddan doğrulandı): `JoinRoom`
-> yalnızca oda kimliğinin biçimini denetliyor, organizasyon üyeliğine
-> bakmıyor; `UpdateSchema` ise şemayı olduğu gibi yayınlıyor — yani hâlâ
-> "son yazan kazanır", alan bazlı kilit yazılmadı.
+> ✅ **1., 2. ve 3. maddeler bitmiştir:**
+> - **1 (Yetkilendirme):** `JoinRoom` ve mutasyonlar organizasyon üyeliği/rolüne (`OrgRole`) bağlı ve `CanvasHubAuthorizationTests` ile doğrulanıyor.
+> - **2 (Canlı imleçler):** `CanvasHub.MoveCursor` imleci odadaki diğerlerine yayınlıyor; istemci tarafı `frontend/hooks/useMultiplayer.ts`, `frontend/store/useMultiplayerStore.ts` ve `frontend/components/canvas/MultiplayerCursors.tsx`.
+> - **3 (Tablo bazlı kilitleme):** `CanvasHub` 90 sn TTL'li `AcquireTableLock`/`ReleaseTableLock`/`SnapshotRoomLocks` desteği ve bağlantı kopmasında otomatik temizleme (`ReceiveTableLocks`) ile `TableNode`/`TableEditorDrawer` kilidi eklendi.
 
 **Zor karar — çakışma:** İki kişi aynı tabloyu aynı anda değiştirirse ne olacak?
 Üç seçenek var ve **hiçbiri bedava değil**:

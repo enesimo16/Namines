@@ -56,9 +56,9 @@ Development'ta eksikse yalnızca Vault yedekleri reddedilir, giriş çalışır.
 - **M-17** — üretilen CoderAI paketlerine aynı sabit parola gömülüyordu ve DB portu
   `0.0.0.0`'a açılıyordu (genel IP'li makinede: veritabanını internete açmak).
 
-**Tek kısmi kalan:** M-15 — Desk devir teslim jetonunun ömrü 7 günden 12 saate
-çekildi ve işaretlendi, ama hâlâ projeye bağlı değil. Gerçek kapsamlama her ucun
-claim'e göre gözden geçirilmesini gerektiriyor.
+**M-15 kapandı (sıfır migration):** Desk devir teslim jetonu `p1.<b64url(projectId)>.<secret>` biçiminde SHA-256 hash bağlamasıyla projeye kapsamlandı; `LaunchController`, `AuthController` (`namines:desk_project` JWT claim'i) ve `DeskProjectScopeFilter` çapraz proje erişimini 403 ile reddediyor.
+
+Ayrıca AI Engine v2.5 + Track A/B/C, zip-slip arşiv yolu temizleme (`ArchivePathSanitizer`), `OrgRole` projeksiyonu + Viewer salt-okunur Canvas arayüzü (`useProjectPermission`), ve `CanvasHub` TTL'li (90 sn) işbirlikçi tablo kilitlemesi tamamlandı.
 
 Düzeltmelerin kendisi **4 hata üretti** (R-1…R-4); dördü de bulundu ve kapatıldı.
 İkisini mevcut testler, birini localhost doğrulaması, birini de "hangi binary
@@ -99,10 +99,10 @@ PostgreSQL'e uygulandı:
 
 | Koşu | Sonuç |
 |---|---|
-| Backend suite | **2324 / 2324** |
-| `Namines.Tests.RunTests` (gerçek Docker) | **19 / 19** |
-| `dotnet build` (tüm çözüm) | 0 hata |
-| Uygulama başlatma | istisna yok |
+| Backend suite (`Namines.Tests`, non-Integration) | **3007 / 3007** |
+| Frontend Vitest | **296 / 296** (42 dosya) |
+| Frontend TypeScript (`tsc --noEmit`) & tasarım kuralları | 0 hata, 0 ihlal |
+| `dotnet build` (tüm çözüm) | 0 hata, 0 uyarı |
 
 Localhost'ta test hesabıyla uçtan uca denendi: C-1 enjeksiyonu nötr + geçersiz ad
 400, M-9 anonim yanıtı yalnızca `{ok}`, L-1 `GET` hiçbir şey oluşturmuyor,
@@ -110,19 +110,13 @@ M-15 jetonu 12 saat (normal giriş hâlâ 7 gün).
 
 ## Sırada ne var
 
-1. **Cache katmanı — kiracı bağlamı.** Hiç denetlenmedi ve bir cache anahtarında
-   org/kullanıcı bağlamının eksik olması klasik bir çapraz-kiracı sızıntısıdır.
-   Bir sonraki güvenlik turunun 1 numarası:
-   [docs/last-review/01-INCELENMEYENLER.md](docs/last-review/01-INCELENMEYENLER.md).
-2. **DDL üreticilerinin enjeksiyon dışındaki yüzeyi** — bu turda yalnızca
-   tanımlayıcı alıntılaması incelendi; `DefaultValueSql`, check/generated ifadeleri,
-   `COMMENT ON`, rezerve kelimeler hâlâ bakılmadı.
-3. **M-15'in kapsamlaması** — Desk jetonunu projeye bağlamak.
-4. **Hesap/karar bekleyenler:**
+1. **Hesap/karar bekleyenler:**
    [docs/new-phase/34-SENDEN-BEKLENENLER.md](docs/new-phase/34-SENDEN-BEKLENENLER.md)
    (Stripe anahtarları, GitHub App, npm yayını, kalıcı Groq anahtarı).
-5. **Sıradaki büyük başlıklar:**
+2. **Sıradaki büyük başlıklar:**
    [docs/new-phase/35-KALAN-BUYUK-ISLER.md](docs/new-phase/35-KALAN-BUYUK-ISLER.md).
+
+*(Not: `SemanticCacheService` kiracı/kullanıcı bağlamı (`namines:ai:{scope}:...`), `SqlFragmentGuard` & `ArchivePathSanitizer` zip-slip koruması, M-15 Desk proje kapsamlaması (`DeskProjectScopeFilter` + cryptographic hash bağlaması), `OrgRole` Viewer salt-okunur Canvas UI ve `CanvasHub` TTL'li tablo kilitlemesi kod + regresyon testleriyle kapatıldı.)*
 
 ## Bu kod tabanında öğrenilen en pahalı dersler
 

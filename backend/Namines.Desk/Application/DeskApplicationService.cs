@@ -29,10 +29,20 @@ public sealed record DeskSavedQueryItem(
     DateTime CreatedAt,
     DateTime UpdatedAt);
 
+public sealed record DeskHandoffExchangeResult(string UserId, string? ProjectId);
+
 public interface IDeskApplicationService
 {
     Task<string> CreateHandoffTokenAsync(string userId, CancellationToken ct = default);
+    Task<string> CreateHandoffTokenAsync(string userId, string? projectId, CancellationToken ct = default)
+        => CreateHandoffTokenAsync(userId, ct);
     Task<string?> ExchangeHandoffTokenAsync(string rawToken, CancellationToken ct = default);
+    Task<DeskHandoffExchangeResult?> ExchangeHandoffTokenWithScopeAsync(string rawToken, CancellationToken ct = default)
+        => ExchangeHandoffTokenAsync(rawToken, ct).ContinueWith(
+            t => t.Result is null ? null : new DeskHandoffExchangeResult(t.Result, null),
+            ct,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     Task<int> PurgeExpiredHandoffTokensAsync(
         DateTime cutoffUtc,
         CancellationToken ct = default,
@@ -99,14 +109,25 @@ internal sealed class DeskApplicationService : IDeskApplicationService
     private static string HashHex(string raw) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
 
-    public async Task<string> CreateHandoffTokenAsync(string userId, CancellationToken ct = default)
+    private const string ScopedPrefix = "p1.";
+
+    public Task<string> CreateHandoffTokenAsync(string userId, CancellationToken ct = default)
+        => CreateHandoffTokenAsync(userId, null, ct);
+
+    public async Task<string> CreateHandoffTokenAsync(string userId, string? projectId, CancellationToken ct = default)
     {
-        var raw = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var raw = string.IsNullOrWhiteSpace(projectId)
+            ? secret
+            : $"{ScopedPrefix}{EncodeBase64Url(projectId.Trim())}.{secret}";
+
         var now = DateTime.UtcNow;
 
         _db.DeskHandoffTokens.Add(new DeskHandoffToken
         {
             UserId = userId,
+            // Tam ham jetonun özeti saklandığı için `projectId` kısmı kurcalanırsa
+            // veritabanı araması başarısız olur (ek DB kolonu olmadan kriptografik bağ).
             TokenHash = HashHex(raw),
             CreatedAt = now,
             ExpiresAt = now.AddSeconds(30),
@@ -117,6 +138,12 @@ internal sealed class DeskApplicationService : IDeskApplicationService
     }
 
     public async Task<string?> ExchangeHandoffTokenAsync(string rawToken, CancellationToken ct = default)
+    {
+        var result = await ExchangeHandoffTokenWithScopeAsync(rawToken, ct).ConfigureAwait(false);
+        return result?.UserId;
+    }
+
+    public async Task<DeskHandoffExchangeResult?> ExchangeHandoffTokenWithScopeAsync(string rawToken, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(rawToken)) return null;
 
@@ -134,7 +161,41 @@ internal sealed class DeskApplicationService : IDeskApplicationService
             .Where(t => t.Id == entityId && t.UsedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.UsedAt, now), ct);
 
-        return affected == 0 ? null : entityUserId;
+        if (affected == 0) return null;
+        return new DeskHandoffExchangeResult(entityUserId, TryParseScopedProjectId(rawToken));
+    }
+
+    private static string EncodeBase64Url(string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        return Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    private static string? TryParseScopedProjectId(string rawToken)
+    {
+        if (!rawToken.StartsWith(ScopedPrefix, StringComparison.Ordinal))
+            return null;
+
+        var remainder = rawToken[ScopedPrefix.Length..];
+        var dot = remainder.IndexOf('.');
+        if (dot <= 0) return null;
+
+        var b64 = remainder[..dot].Replace('-', '+').Replace('_', '/');
+        switch (b64.Length % 4)
+        {
+            case 2: b64 += "=="; break;
+            case 3: b64 += "="; break;
+        }
+
+        try
+        {
+            var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+            return string.IsNullOrWhiteSpace(decoded) ? null : decoded;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
     }
 
     public async Task<int> PurgeExpiredHandoffTokensAsync(

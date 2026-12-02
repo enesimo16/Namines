@@ -359,4 +359,41 @@ public sealed class CanvasHubAuthorizationTests : IAsyncLifetime
         await viewer.Hub.UpdateSchema("room-" + BranchId, new DatabaseSchema());
         Assert.Empty(viewer.Clients.Group.Methods);
     }
+
+    [Fact]
+    public async Task Editor_can_acquire_table_lock_blocking_other_editors_and_releasing_on_disconnect()
+    {
+        var branchId = "branch-locks-" + Guid.NewGuid().ToString("N")[..8];
+        await AddBranchAsync(branchId);
+
+        var editor1 = NewHub("owner", "conn-lock-1");
+        var editor2 = NewHub("editor", "conn-lock-2");
+        await editor1.Hub.JoinRoom(branchId, "Owner");
+        await editor2.Hub.JoinRoom(branchId, "Editor");
+
+        Assert.True(await editor1.Hub.AcquireTableLock(branchId, "t_orders", "Owner"));
+        Assert.Contains("ReceiveTableLocks", editor1.Clients.Group.Methods);
+
+        // Başka bir kullanıcı aynı tabloyu eşzamanlı kilitleyemez.
+        Assert.False(await editor2.Hub.AcquireTableLock(branchId, "t_orders", "Editor"));
+
+        // Aynı kullanıcı kilidi yenileyebilir ve ayrılınca kilit otomatik düşer.
+        Assert.True(await editor1.Hub.AcquireTableLock(branchId, "t_orders", "Owner"));
+        await editor1.Hub.OnDisconnectedAsync(null);
+
+        Assert.True(await editor2.Hub.AcquireTableLock(branchId, "t_orders", "Editor"));
+        await editor2.Hub.ReleaseTableLock(branchId, "t_orders");
+    }
+
+    [Fact]
+    public async Task Viewer_cannot_acquire_table_lock()
+    {
+        var branchId = "branch-vlock-" + Guid.NewGuid().ToString("N")[..8];
+        await AddBranchAsync(branchId);
+
+        var viewer = NewHub("viewer", "conn-vlock-1");
+        await viewer.Hub.JoinRoom(branchId, "Viewer");
+
+        Assert.False(await viewer.Hub.AcquireTableLock(branchId, "t_users", "Viewer"));
+    }
 }

@@ -136,8 +136,76 @@ public class CanvasHub : Microsoft.AspNetCore.SignalR.Hub
             (requireEdit ? await _authority.CanEditAsync(projectId, userId) : await _authority.CanViewAsync(projectId, userId));
 
         Context.Items[key] = (DateTime.UtcNow, allowed);
-        if (!allowed) await Groups.RemoveFromGroupAsync(Context.ConnectionId, roomId);
+        if (!allowed)
+        {
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, roomId);
+            await ReleaseLocksForConnectionAsync(Context.ConnectionId, roomId);
+        }
         return allowed;
+    }
+
+    private sealed record TableLockEntry(
+        string RoomId,
+        string TableId,
+        string ConnectionId,
+        string UserName,
+        DateTime AcquiredAtUtc);
+
+    // 01-SIRADAKI-ISLER.md §1: Aynı anda iki kullanıcının aynı tabloyu sessizce
+    // ezmesini önlemek için oda+tablo bazlı yumuşak kilit; TTL + ayrılmada otomatik bırakılır.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, TableLockEntry> RoomTableLocks = new();
+    private static readonly object TableLockSync = new();
+    private static readonly TimeSpan TableLockTtl = TimeSpan.FromSeconds(90);
+
+    private static string LockKey(string roomId, string tableId) => $"{roomId}\0{tableId}";
+
+    private static void PurgeExpiredLocksLocked(DateTime nowUtc)
+    {
+        foreach (var kv in RoomTableLocks)
+        {
+            if (nowUtc - kv.Value.AcquiredAtUtc > TableLockTtl)
+                RoomTableLocks.TryRemove(kv.Key, out _);
+        }
+    }
+
+    internal static IReadOnlyList<object> SnapshotRoomLocks(string roomId)
+    {
+        var now = DateTime.UtcNow;
+        lock (TableLockSync)
+        {
+            PurgeExpiredLocksLocked(now);
+            return RoomTableLocks.Values
+                .Where(l => string.Equals(l.RoomId, roomId, StringComparison.Ordinal))
+                .Select(l => (object)new
+                {
+                    tableId = l.TableId,
+                    connectionId = l.ConnectionId,
+                    userName = l.UserName,
+                    acquiredAtUtc = l.AcquiredAtUtc,
+                })
+                .ToList();
+        }
+    }
+
+    private async Task ReleaseLocksForConnectionAsync(string connectionId, string? onlyRoomId = null)
+    {
+        var affectedRooms = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        lock (TableLockSync)
+        {
+            PurgeExpiredLocksLocked(DateTime.UtcNow);
+            foreach (var kv in RoomTableLocks)
+            {
+                if (!string.Equals(kv.Value.ConnectionId, connectionId, StringComparison.Ordinal))
+                    continue;
+                if (onlyRoomId is not null && !string.Equals(kv.Value.RoomId, onlyRoomId, StringComparison.Ordinal))
+                    continue;
+                if (RoomTableLocks.TryRemove(kv.Key, out var removed))
+                    affectedRooms.Add(removed.RoomId);
+            }
+        }
+
+        foreach (var room in affectedRooms)
+            await Clients.Group(room).SendAsync("ReceiveTableLocks", SnapshotRoomLocks(room));
     }
 
     private static readonly Regex RoomIdPattern = new(@"^[A-Za-z0-9_\-]{1,100}$", RegexOptions.Compiled);
@@ -235,6 +303,7 @@ public class CanvasHub : Microsoft.AspNetCore.SignalR.Hub
             {
                 await Groups.RemoveFromGroupAsync(Context.ConnectionId, previousRoom);
                 await Clients.OthersInGroup(previousRoom).SendAsync("ReceiveUserLeft", Context.ConnectionId);
+                await ReleaseLocksForConnectionAsync(Context.ConnectionId, previousRoom);
                 LeaveRoomCounter(previousRoom);
                 Context.Items.Remove(JoinedRoomKey);
             }
@@ -278,6 +347,59 @@ public class CanvasHub : Microsoft.AspNetCore.SignalR.Hub
             else if (cachedEntry.Schema.Tables is { Count: > 0 })
                 await Clients.Caller.SendAsync("ReceiveSchema", cachedEntry.Schema);
         }
+
+        var activeLocks = SnapshotRoomLocks(roomId);
+        if (activeLocks.Count > 0)
+            await Clients.Caller.SendAsync("ReceiveTableLocks", activeLocks);
+    }
+
+    public async Task<bool> AcquireTableLock(string roomId, string tableId, string userName)
+    {
+        if (!IsValidRoomId(roomId) || string.IsNullOrWhiteSpace(tableId)) return false;
+        if (!await IsCallerInRoomAsync(roomId) || !await StillAuthorizedAsync(roomId, requireEdit: true)) return false;
+
+        var trimmedTableId = tableId.Trim();
+        var displayName = ResolveDisplayName(userName);
+        var now = DateTime.UtcNow;
+        var key = LockKey(roomId, trimmedTableId);
+        var granted = false;
+
+        lock (TableLockSync)
+        {
+            PurgeExpiredLocksLocked(now);
+            if (!RoomTableLocks.TryGetValue(key, out var existing) ||
+                string.Equals(existing.ConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+            {
+                RoomTableLocks[key] = new TableLockEntry(roomId, trimmedTableId, Context.ConnectionId, displayName, now);
+                granted = true;
+            }
+        }
+
+        if (granted)
+            await Clients.Group(roomId).SendAsync("ReceiveTableLocks", SnapshotRoomLocks(roomId));
+        else
+            await Clients.Caller.SendAsync("ReceiveTableLocks", SnapshotRoomLocks(roomId));
+
+        return granted;
+    }
+
+    public async Task ReleaseTableLock(string roomId, string tableId)
+    {
+        if (!IsValidRoomId(roomId) || string.IsNullOrWhiteSpace(tableId)) return;
+
+        var key = LockKey(roomId, tableId.Trim());
+        var removed = false;
+        lock (TableLockSync)
+        {
+            if (RoomTableLocks.TryGetValue(key, out var existing) &&
+                string.Equals(existing.ConnectionId, Context.ConnectionId, StringComparison.Ordinal))
+            {
+                removed = RoomTableLocks.TryRemove(key, out _);
+            }
+        }
+
+        if (removed)
+            await Clients.Group(roomId).SendAsync("ReceiveTableLocks", SnapshotRoomLocks(roomId));
     }
 
     public async Task MoveCursor(string roomId, string userName, double x, double y)
@@ -333,7 +455,8 @@ public class CanvasHub : Microsoft.AspNetCore.SignalR.Hub
             LeaveRoomCounter(joinedRoom);
         }
 
-        // Peer ayrılınca odadakilere bildir → hayalet imleç kalmaz.
+        // Peer ayrılınca üzerindeki tablo kilitlerini ve imlecini bırak.
+        await ReleaseLocksForConnectionAsync(Context.ConnectionId);
         var roomId = await _presence.RemoveAsync(Context.ConnectionId);
         if (roomId is not null && IsValidRoomId(roomId))
         {

@@ -7,6 +7,7 @@ import { Plus, Trash2, Pencil, Table2, Copy, Zap } from 'lucide-react';
 import { useSchemaStore } from '../../store/useSchemaStore';
 import { useAutomationStore } from '../../store/useAutomationStore';
 import { useFlowNodePositionStore } from '../../store/useFlowNodePositionStore';
+import { useProjectPermission } from '../../hooks/useProjectPermission';
 
 interface ContextMenuState {
   x: number;
@@ -38,6 +39,8 @@ const editModeHintClass =
 export default function CanvasContextMenu({ children }: CanvasContextMenuProps) {
   const { screenToFlowPosition } = useReactFlow();
   const { isEditMode, schema, addTable, deleteTable, duplicateTable, setSelectedTableForEdit } = useSchemaStore();
+  const { canEdit, role } = useProjectPermission();
+  const readOnlyHint = `Read-only (${role} role) — editing is disabled for this project.`;
   const addAutomationRule = useAutomationStore(s => s.addRule);
   const deleteRulesForTable = useAutomationStore(s => s.deleteRulesForTable);
   const rulesForTable = useAutomationStore(s => s.rulesForTable);
@@ -149,7 +152,9 @@ export default function CanvasContextMenu({ children }: CanvasContextMenuProps) 
             {menuState?.type === 'canvas' && (
               <>
                 <div className="px-2 py-1.5 text-xs font-semibold text-content-muted uppercase tracking-wider mb-1">Canvas</div>
-                {isEditMode ? (
+                {!canEdit ? (
+                  <div className={editModeHintClass}>{readOnlyHint}</div>
+                ) : isEditMode ? (
                   <ContextMenu.Item
                     className="flex items-center gap-2 px-2 py-1.5 text-sm font-medium text-content-primary rounded-[var(--radius-control)] cursor-pointer outline-none transition-colors hover:bg-content-primary/12 hover:text-content-primary focus:bg-content-primary/12 focus:text-content-primary"
                     onSelect={handleAddTable}
@@ -179,7 +184,9 @@ export default function CanvasContextMenu({ children }: CanvasContextMenuProps) 
                   <span>Start a Flow here</span>
                 </ContextMenu.Item>
 
-                {isEditMode ? (
+                {!canEdit ? (
+                  <div className={editModeHintClass}>{readOnlyHint}</div>
+                ) : isEditMode ? (
                   <>
                     <ContextMenu.Separator className="h-px bg-content-primary/[0.06] my-1 mx-1" />
                     <ContextMenu.Item

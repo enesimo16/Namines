@@ -34,6 +34,7 @@ import { calculateSchemaDiff } from '../../utils/schemaDiff';
 import { useToastStore } from '../../store/useToastStore';
 import { useMultiplayerStore } from '../../store/useMultiplayerStore';
 import { useMultiplayer } from '../../hooks/useMultiplayer';
+import { useProjectPermission } from '../../hooks/useProjectPermission';
 import { authService } from '../../services/api';
 import { trackActivity } from '../../lib/telemetry';
 import {
@@ -202,6 +203,14 @@ export default function CanvasPage() {
   const { projects, activeProjectId, hasHydrated } = useProjectHistoryStore();
   const { isDiffMode, compareBranchName } = useBranchStore();
   const { isOffline, setIsOffline } = useMultiplayerStore();
+  const { canEdit, role } = useProjectPermission();
+
+  useEffect(() => {
+    // Salt-okunur (Viewer/diff) projeye geçildiğinde Edit Mode açıksa otomatik kapat.
+    if (!canEdit && isEditMode) {
+      toggleEditMode();
+    }
+  }, [canEdit, isEditMode, toggleEditMode]);
 
   const showToast = useToastStore(state => state.showToast);
 
@@ -380,14 +389,19 @@ export default function CanvasPage() {
   // Bu handler bağlanmazsa React Flow bağlantı çizgisini gösterir ama bırakıldığında
   // hiçbir şey olmaz — kullanıcı canvas üzerinden hiç ilişki kuramaz.
   const handleConnect = useCallback((connection: Connection) => {
+    if (!canEdit) {
+      showToast(`Read-only access (${role} role) — editing is disabled.`, 'warning');
+      return;
+    }
     const result = connectColumns(connection);
     showToast(result.reason, result.ok ? 'success' : 'error');
-  }, [connectColumns, showToast]);
+  }, [canEdit, role, connectColumns, showToast]);
 
   // React Flow'un Backspace ile silme davranışı yalnızca `nodes` dizisinden çıkarır;
   // `schema.tables` dokunulmadan kalır. Sonuç: tablo görünmez olur ama şemada durur ve
   // ilk loadFromSchema/applyRevision çağrısında geri gelir. Silmeyi şemaya da uygula.
   const handleNodesDelete = useCallback((deleted: { id: string }[]) => {
+    if (!canEdit) return;
     deleted.forEach(node => {
       // Namines Flow node'ları React Flow state'inde YAŞAMAZ (bkz.
       // nodesWithAutomation) — Backspace ile silinirse gerçek işlem kural
@@ -756,18 +770,17 @@ export default function CanvasPage() {
             onNodeClick={handleNodeClick}
             onPaneClick={handlePaneClick}
             onMoveStart={() => useActiveEdgeMenuStore.getState().close()}
-            // Diff görünümü salt-okunur (sanal "silinmiş tablo" node'ları gerçek şemadan
-            // silinememeli) ve çevrimdışıyken değişiklik yayınlanamaz → silme tuşunu kapat.
-            deleteKeyCode={isDiffMode || isOffline ? null : ['Backspace', 'Delete']}
+            // Diff görünümü veya Viewer rolü salt-okunurdur; çevrimdışıyken değişiklik yayınlanamaz → silme tuşunu kapat.
+            deleteKeyCode={!canEdit || isOffline ? null : ['Backspace', 'Delete']}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             fitView
             onlyRenderVisibleElements={schema.tables.length > 50}
             colorMode={theme === 'light' ? 'light' : 'dark'}
-            nodesDraggable={!isDiffMode && !isOffline}
-            // Diff görünümü salt-okunur ve çevrimdışıyken değişiklik yayınlanamaz.
+            nodesDraggable={canEdit && !isOffline}
+            // Diff görünümü/Viewer rolü salt-okunur ve çevrimdışıyken değişiklik yayınlanamaz.
             // (Düzenleme modu bağlantı kurmayı ENGELLEMEZ — tam tersi beklenir.)
-            nodesConnectable={!isDiffMode && !isOffline}
+            nodesConnectable={canEdit && !isOffline}
             proOptions={{ hideAttribution: true }}
           >
             <Background
@@ -796,7 +809,15 @@ export default function CanvasPage() {
             {schema.tables.length > 0 && (
               <Panel id="schema-info-panel" position="top-left" className="!z-sticky bg-surface-800/95 backdrop-blur-md border border-line-strong px-3 py-2.5 lg:p-4 rounded-[var(--radius-card)] !mt-[120px] lg:!mt-4 !ml-2 lg:!ml-4 w-auto max-w-[calc(100vw-1rem)] lg:w-64 select-none pointer-events-auto shadow-2xl">
                 <div className="flex items-baseline gap-3 lg:block">
-                  <h2 className="text-sm lg:text-base font-bold text-content-primary lg:mb-1 truncate tracking-tight" title={schema.name}>{schema.name || 'Untitled Schema'}</h2>
+                  <div className="flex items-center gap-2 lg:mb-1 min-w-0">
+                    <h2 className="text-sm lg:text-base font-bold text-content-primary truncate tracking-tight" title={schema.name}>{schema.name || 'Untitled Schema'}</h2>
+                    {!canEdit && !isDiffMode && (
+                      <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-warning-subtle text-warning-text border border-warning/30">
+                        <Eye className="w-2.5 h-2.5 shrink-0" />
+                        <span>{role} · Read-only</span>
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[11px] lg:text-xs text-content-muted flex flex-wrap items-center gap-2 lg:gap-2.5 font-medium shrink-0">
                     <span>{schema.tables.length} Tables</span>
                     <span className="text-surface-500">·</span>

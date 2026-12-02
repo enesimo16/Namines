@@ -38,6 +38,7 @@ import { useToastStore } from '../../../store/useToastStore';
 import { token } from '../../../lib/designTokens';
 import FeatureGuard from '../../common/FeatureGuard';
 import { useFeatureStore } from '../../../store/useFeatureStore';
+import { useProjectPermission } from '../../../hooks/useProjectPermission';
 
 const TOOLKIT_FEATURE_KEYS = [
   'tool_dba_advisor',
@@ -58,6 +59,7 @@ const TOOLKIT_FEATURE_KEYS = [
  *  Browse Data/Migration/Cross-DB/Code Import) burada, tek dikey speed-dial'da. */
 export default function CanvasExportToolbar() {
   const { projectName, schema, dbType, isEditMode, toggleEditMode, loadFromSchema } = useSchemaStore();
+  const { canEdit, role } = useProjectPermission();
   const { isExporting, exportAsPng } = useCanvasExport();
   // `isFeatureEnabled` kararlı bir fonksiyon: ona abone olmak bayraklar gelince
   // yeniden render tetiklemezdi. Sayıyı seçici içinde hesaplayıp ona abone ol.
@@ -626,28 +628,39 @@ export default function CanvasExportToolbar() {
             <FeatureGuard featureKey="tool_edit_mode">
               <button
                 id="canvas-edit-mode-btn"
-                onClick={toggleEditMode}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[var(--radius-card)] border transition-all text-left cursor-pointer group ${
-                  isEditMode
-                    ? 'bg-surface-700 border-line-strong'
-                    : 'bg-surface-800/50 hover:bg-surface-800 border-line hover:border-line-strong'
+                onClick={canEdit ? toggleEditMode : undefined}
+                disabled={!canEdit}
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[var(--radius-card)] border transition-all text-left group ${
+                  !canEdit
+                    ? 'bg-surface-800/40 border-line opacity-60 cursor-not-allowed'
+                    : isEditMode
+                      ? 'bg-surface-700 border-line-strong cursor-pointer'
+                      : 'bg-surface-800/50 hover:bg-surface-800 border-line hover:border-line-strong cursor-pointer'
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-7 h-7 rounded-[var(--radius-control)] bg-surface-700 flex items-center justify-center text-content-primary shrink-0">
-                    {isEditMode ? <Eye className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
+                    {!canEdit || isEditMode ? <Eye className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-content-primary truncate">
-                      {isEditMode ? 'Visual Edit Mode (Active)' : 'Protected View Mode'}
+                      {!canEdit
+                        ? `View Only (${role})`
+                        : isEditMode
+                          ? 'Visual Edit Mode (Active)'
+                          : 'Protected View Mode'}
                     </div>
                     <div className="text-micro text-content-muted truncate">
-                      {isEditMode ? 'Click columns to modify types' : 'Click to enable editing'}
+                      {!canEdit
+                        ? 'Editing is disabled for your role'
+                        : isEditMode
+                          ? 'Click columns to modify types'
+                          : 'Click to enable editing'}
                     </div>
                   </div>
                 </div>
                 <span className="shrink-0 text-micro font-semibold px-2 py-0.5 rounded-[var(--radius-control)] bg-surface-700 text-content-primary border border-line">
-                  {isEditMode ? 'Active' : 'Toggle'}
+                  {!canEdit ? 'Read-Only' : isEditMode ? 'Active' : 'Toggle'}
                 </span>
               </button>
             </FeatureGuard>

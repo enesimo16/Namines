@@ -233,9 +233,18 @@ namespace Namines.API.Controllers
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             if (string.IsNullOrEmpty(userId)) return Unauthorized();
 
+            var projectId = Request?.Query["projectId"].ToString();
+            projectId = string.IsNullOrWhiteSpace(projectId) ? null : projectId.Trim();
+            if (projectId is not null)
+            {
+                var accessible = await _workspace.ListForUserAsync(userId, ct);
+                if (!accessible.Any(w => string.Equals(w.Project.Id, projectId, StringComparison.Ordinal)))
+                    return Forbid();
+            }
+
             if (_deskModule is null) throw new InvalidOperationException("IDeskModule is required for Desk handoff token operations.");
-            var raw = await _deskModule.Application.CreateHandoffTokenAsync(userId, ct);
-            return Ok(new { token = raw, expiresInSeconds = 30 });
+            var raw = await _deskModule.Application.CreateHandoffTokenAsync(userId, projectId, ct);
+            return Ok(new { token = raw, expiresInSeconds = 30, projectId });
         }
 
         /// <summary>
@@ -251,20 +260,21 @@ namespace Namines.API.Controllers
                 return BadRequest(new { Message = "A token is required." });
 
             if (_deskModule is null) throw new InvalidOperationException("IDeskModule is required for Desk handoff token operations.");
-            var userId = await _deskModule.Application.ExchangeHandoffTokenAsync(request.Token, ct);
-            if (userId is null)
+            var exchanged = await _deskModule.Application.ExchangeHandoffTokenWithScopeAsync(request.Token, ct);
+            if (exchanged is null)
                 return Unauthorized(new { Message = "The token is invalid, expired, or already used." });
 
-            var user = await _accounts.FindByIdAsync(userId);
+            var user = await _accounts.FindByIdAsync(exchanged.UserId);
             if (user is null) return Unauthorized(new { Message = "User not found." });
 
-            // NORMAL oturum jetonu DEĞİL: kısa ömürlü ve amacı işaretli
+            // NORMAL oturum jetonu DEĞİL: kısa ömürlü, amacı ve (varsa) hedef projesi işaretli
             // (bkz. DeskHandoffSessionLifetime'ın notu, docs/last-review M-15).
-            var jwt = GenerateJwtToken(user, DeskHandoffSessionLifetime, purpose: "desk-handoff");
+            var jwt = GenerateJwtToken(user, DeskHandoffSessionLifetime, purpose: DeskHandoffPurpose, scopedProjectId: exchanged.ProjectId);
             return Ok(new
             {
                 token = jwt,
                 expiresInSeconds = (int)DeskHandoffSessionLifetime.TotalSeconds,
+                projectId = exchanged.ProjectId,
             });
         }
 
@@ -363,6 +373,12 @@ namespace Namines.API.Controllers
             // ORTAK WORKSPACE: üyesi olunan organizasyonların tüm projeleri, kişisel org dahil.
             // Üyelik sınırı Studio'da uygulanıyor (IProjectWorkspaceService).
             var workspace = await _workspace.ListForUserAsync(userId);
+            var scopedDeskProject = IsDeskHandoffSession()
+                ? User.FindFirstValue(DeskProjectClaimType)
+                : null;
+            if (!string.IsNullOrWhiteSpace(scopedDeskProject))
+                workspace = workspace.Where(w => string.Equals(w.Project.Id, scopedDeskProject, StringComparison.Ordinal)).ToList();
+
             var projects = workspace.Select(w => new
             {
                 w.Project.Id,
@@ -379,6 +395,8 @@ namespace Namines.API.Controllers
                 isMine = w.Project.UserId == userId,
                 w.Project.OrganizationId,
                 w.IsOwner,
+                role = w.Role.ToString(),
+                canEdit = w.Role.IsAtLeast(OrgRole.Editor),
                 // İstemci bunu saklayıp `sync`'te geri göndermek zorunda (B-32).
                 w.Project.RowVersion,
             }).ToList();
@@ -405,6 +423,8 @@ namespace Namines.API.Controllers
                 connectionDbType = connections.GetValueOrDefault(p.Id)?.ConnectionDbType,
                 tableCount = TryCountTables(p.SchemaJson),
                 isOwner = p.IsOwner,
+                role = p.role,
+                canEdit = p.canEdit,
                 allowDeskSql = connections.GetValueOrDefault(p.Id)?.AllowDeskSql ?? false,
                 p.RowVersion,
             });
@@ -825,6 +845,9 @@ namespace Namines.API.Controllers
         /// <summary>Desk devir teslimiyle verilen jetonu işaretleyen claim.</summary>
         public const string TokenPurposeClaimType = "namines:purpose";
 
+        /// <summary>Desk devir teslimiyle verilen jetonun kapsamlı proje kimliği (M-15).</summary>
+        public const string DeskProjectClaimType = "namines:desk_project";
+
         private const string DeskHandoffPurpose = "desk-handoff";
 
         /// <summary>
@@ -855,16 +878,17 @@ namespace Namines.API.Controllers
         private static readonly TimeSpan DeskHandoffSessionLifetime = TimeSpan.FromHours(12);
 
         private string GenerateJwtToken(ApplicationUser user) =>
-            GenerateJwtToken(user, TimeSpan.FromDays(7), purpose: null);
+            GenerateJwtToken(user, TimeSpan.FromDays(7), purpose: null, scopedProjectId: null);
 
         /// <param name="lifetime">Jetonun ömrü.</param>
         /// <param name="purpose">
         /// Doluysa <see cref="TokenPurposeClaimType"/> claim'i olarak ekleniyor.
-        /// Şu an yetki KISITLAMIYOR; jetonun nereden geldiğini denetlenebilir kılıyor
-        /// ve uç-bazlı kapsam kontrolü eklendiğinde dayanağı hazır olsun diye var
-        /// (bkz. docs/last-review M-15'in "kapsam dışı" notu).
         /// </param>
-        private string GenerateJwtToken(ApplicationUser user, TimeSpan lifetime, string? purpose)
+        /// <param name="scopedProjectId">
+        /// Doluysa <see cref="DeskProjectClaimType"/> claim'i olarak eklenir; jeton yalnızca
+        /// bu proje kimliğine erişebilir (<see cref="Namines.API.Filters.DeskProjectScopeFilter"/>, M-15).
+        /// </param>
+        private string GenerateJwtToken(ApplicationUser user, TimeSpan lifetime, string? purpose, string? scopedProjectId = null)
         {
             var claims = new List<Claim>
             {
@@ -896,6 +920,11 @@ namespace Namines.API.Controllers
             if (!string.IsNullOrEmpty(purpose))
             {
                 claims.Add(new Claim(TokenPurposeClaimType, purpose));
+            }
+
+            if (!string.IsNullOrEmpty(scopedProjectId))
+            {
+                claims.Add(new Claim(DeskProjectClaimType, scopedProjectId));
             }
 
             // Fallback anahtar burada TEKRARLANMIYOR: Program.cs, Development

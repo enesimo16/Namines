@@ -69,6 +69,8 @@ export interface CloudProjectDto {
   ownerName?: string;
   isMine?: boolean;
   isOwner?: boolean;
+  role?: string;
+  canEdit?: boolean;
   rowVersion?: number;
   autoApproveSafeChanges?: boolean;
 }
@@ -80,6 +82,8 @@ export interface SyncProjectPayload {
   dbType: string;
   schemaJson: string;
   nodePositionsJson: string;
+  role?: string;
+  canEdit?: boolean;
   rowVersion?: number;
 }
 

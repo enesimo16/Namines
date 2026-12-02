@@ -727,6 +727,8 @@ export const useProjectHistoryStore = create<ProjectHistoryState>()(
                   schema: schemaObj,
                   nodePositions: nodePosObj,
                   updatedAt: cp.updatedAt || now,
+                  role: cp.role ?? existing.role,
+                  canEdit: cp.canEdit ?? existing.canEdit,
                   branches: existing.branches && existing.branches.length > 0 
                     ? existing.branches.map(b => b.name === 'main' ? { ...b, schema: schemaObj, nodePositions: nodePosObj, updatedAt: cp.updatedAt || now } : b) 
                     : [
@@ -739,6 +741,13 @@ export const useProjectHistoryStore = create<ProjectHistoryState>()(
                         }
                       ]
                 });
+              } else if (cp.role !== existing.role || cp.canEdit !== existing.canEdit) {
+                // Şema değişmese bile üye rolü Admin tarafından düşürülmüş/yükseltilmiş olabilir.
+                localProjectsMap.set(cp.id, {
+                  ...existing,
+                  role: cp.role ?? existing.role,
+                  canEdit: cp.canEdit ?? existing.canEdit,
+                });
               }
             } else {
               const newProj: ProjectSnapshot = {
@@ -750,6 +759,8 @@ export const useProjectHistoryStore = create<ProjectHistoryState>()(
                 schema: schemaObj,
                 nodePositions: nodePosObj,
                 activeSandbox: null,
+                role: cp.role,
+                canEdit: cp.canEdit,
                 currentBranch: 'main',
                 branches: [
                   {

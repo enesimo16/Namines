@@ -2,9 +2,11 @@
 
 import { useState, useEffect } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X, Plus, Trash2, Key, Link as LinkIcon, AlertTriangle, Check, ChevronDown, ChevronRight, Zap } from 'lucide-react';
+import { X, Plus, Trash2, Key, Link as LinkIcon, AlertTriangle, Check, ChevronDown, ChevronRight, Zap, Lock } from 'lucide-react';
 import { useSchemaStore } from '../../store/useSchemaStore';
 import { useToastStore } from '../../store/useToastStore';
+import { useMultiplayerStore } from '../../store/useMultiplayerStore';
+import { useProjectPermission } from '../../hooks/useProjectPermission';
 import { SchemaTable, SchemaColumn, SchemaIndex, SchemaTrigger } from '../../types/schema';
 import { token, TABLE_SWATCHES } from '../../lib/designTokens';
 import { genId } from '../../lib/id';
@@ -31,6 +33,13 @@ export default function TableEditorDrawer() {
     saveTableAndTriggers,
   } = useSchemaStore();
   const showToast = useToastStore(state => state.showToast);
+  const { canEdit, role } = useProjectPermission();
+  const tableLock = useMultiplayerStore(s =>
+    selectedTableForEdit ? s.tableLocks[selectedTableForEdit] : undefined,
+  );
+  const selfConnectionId = useMultiplayerStore(s => s.selfConnectionId);
+  const isLockedByOther = !!tableLock && (!selfConnectionId || tableLock.connectionId !== selfConnectionId);
+  const isReadOnlyEditor = !canEdit || isLockedByOther;
 
   const originalTable = schema?.tables.find((t: SchemaTable) => t.id === selectedTableForEdit) ?? null;
 
@@ -254,6 +263,15 @@ export default function TableEditorDrawer() {
 
   const handleSave = () => {
     if (!draft) return;
+    if (isReadOnlyEditor) {
+      showToast(
+        isLockedByOther
+          ? `This table is currently being edited by ${tableLock!.userName}.`
+          : `You have ${role} (read-only) access to this project.`,
+        'warning',
+      );
+      return;
+    }
 
     const error = validate(draft);
     if (error) {
@@ -299,6 +317,16 @@ export default function TableEditorDrawer() {
           {/* Body */}
           {draft && (
             <div className="flex-1 overflow-y-auto px-5 py-5 flex flex-col gap-5">
+              {isReadOnlyEditor && (
+                <div className="flex items-start gap-2 p-2.5 rounded-[var(--radius-control)] bg-warning-subtle border border-warning/30 text-warning-text text-xs">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {isLockedByOther
+                      ? `Locked by ${tableLock!.userName}. Close and retry once they finish editing.`
+                      : `Read-only (${role} role) — editing is disabled on this project.`}
+                  </span>
+                </div>
+              )}
               {/* Table Name */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-[10px] font-bold tracking-wider text-content-subtle uppercase">Table Name</label>
@@ -755,7 +783,8 @@ export default function TableEditorDrawer() {
             </button>
             <button
               onClick={handleSave}
-              className="px-4 py-2 text-xs font-semibold text-surface-900 bg-content-primary hover:bg-content-primary-hover rounded-[var(--radius-control)] transition-all shadow-sm flex items-center gap-2 cursor-pointer"
+              disabled={isReadOnlyEditor}
+              className="px-4 py-2 text-xs font-semibold text-surface-900 bg-content-primary hover:bg-content-primary-hover disabled:opacity-40 disabled:cursor-not-allowed rounded-[var(--radius-control)] transition-all shadow-sm flex items-center gap-2 cursor-pointer"
             >
               <span>Save Changes</span>
             </button>
